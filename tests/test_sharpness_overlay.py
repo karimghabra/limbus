@@ -22,7 +22,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 import camera_recorder as cr  # noqa: E402
-from PyQt5 import QtCore, QtTest, QtWidgets  # noqa: E402
+from PyQt5 import QtCore, QtGui, QtTest, QtWidgets  # noqa: E402
 
 FULL12 = 4095
 
@@ -432,6 +432,68 @@ def test_lossless_video_is_identical_with_the_overlay_on_and_off(app, work):
         assert np.all(np.diff(stamps) == 1), overlay
         assert all(np.array_equal(f, stamp(base, k)) for f, k in zip(decoded, stamps)), overlay
         assert cam.lost == 0 and "dropped" not in info.lower(), (overlay, info)
+
+
+def shown_rgb(win):
+    img = win.preview.pixmap().toImage().convertToFormat(QtGui.QImage.Format_RGB888)
+    bits = img.constBits()
+    bits.setsize(img.byteCount())
+    rows = np.frombuffer(bits, np.uint8).reshape(img.height(), img.bytesPerLine())
+    return rows[:, :3 * img.width()].reshape(img.height(), img.width(), 3).astype(int)
+
+
+def coloured(rgb):
+    return np.ptp(rgb, axis=-1) > 8
+
+
+def test_stabilized_view_moves_the_colours_with_the_image(app):
+    # a grey preview frame: any pixel that isn't grey was coloured by the overlay
+    base = np.stack([scene(shape=(600, 960))])
+    win, _ = open_window(app, base, 30.0, True)
+    try:
+        assert wait_for(app, lambda: win._current_sharpness() is not None, 5)
+        frame = np.full((600, 960), 128, np.uint8)
+        win._display(frame)
+        assert coloured(shown_rgb(win))[:, :40].any()
+        # the eye moved 240 px left and 150 px up: the image is shifted right
+        # and down by a quarter of the frame, leaving a black border
+        win._live_display(frame, (-240.0, -150.0, True))
+        rgb = shown_rgb(win)
+        h, w = rgb.shape[:2]
+        bar = w - max(18, w // 20)
+        left, top = w // 4, h // 4
+        assert not coloured(rgb)[:, :left - 2].any(), "colours over the left border"
+        assert not coloured(rgb)[:top - 2, :bar].any(), "colours over the top border"
+        assert coloured(rgb)[top + 2:, left + 2:bar].mean() > 0.5
+        # a frame that did not register: the picture stays, without the colours
+        win._live_display(frame, (0.0, 0.0, False))
+        assert not coloured(shown_rgb(win)).any()
+    finally:
+        win.close()
+
+
+class CountingEffect:
+    plays = 0
+
+    def play(self):
+        self.plays += 1
+
+
+def test_clicks_stop_when_frames_stop(app):
+    base = np.stack([scene(shape=(600, 960))])
+    win, _ = open_window(app, base, 30.0, True)
+    effect = win._clicker.effect = CountingEffect()
+    try:
+        win.focus_sound.setChecked(True)
+        assert wait_for(app, lambda: effect.plays >= 2, 5)
+        win.cam_thread.shutdown()               # the camera goes away
+        pump(app, cr.SHARPNESS_MAX_AGE_S + 0.5)
+        plays = effect.plays
+        pump(app, 1.5)
+        assert effect.plays == plays, "still clicking with no image"
+    finally:
+        win.focus_sound.setChecked(False)
+        win.close()
 
 
 def test_f_key_toggles_the_overlay_and_settings_are_remembered(app):

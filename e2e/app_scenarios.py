@@ -475,8 +475,8 @@ def connect():
 def focus_overlay():
     """The sharpness colours over the preview: measured and drawn while the
     camera streams, switched off and on again by the F key. It is left on,
-    so the video and burst steps after it check recording with it running;
-    the user's own setting comes back at the end of the run."""
+    so the video and burst steps after it check recording with it running.
+    The run keeps its settings in its work folder, not the user's."""
     win.tabs.setCurrentIndex(0)
     win.activateWindow()
     win.focus_check.setChecked(True)
@@ -846,6 +846,8 @@ def main():
     threading.Thread(target=watchdog, daemon=True).start()
     print(f"LIMBUS end-to-end check — work folder {WORK}", flush=True)
     t0 = time.time()
+    QtCore.QSettings.setPath(QtCore.QSettings.IniFormat, QtCore.QSettings.UserScope,
+                             os.path.join(WORK, "settings"))
     app = QtWidgets.QApplication(sys.argv)
     MAKE_BACKEND = cr.make_backend
     current["step"] = "scene"
@@ -861,7 +863,6 @@ def main():
     win.show()
     pump(1.0)
     check(win.output_dir == RECORDINGS, "the app records into the chosen folder", win.output_dir)
-    focus_was_on = win.focus_check.isChecked()
     if connect():
         focus_overlay()
         videos()
@@ -873,7 +874,6 @@ def main():
             find_vessels(panel)
         live_view(info.get("cuda", False))
     real_camera()
-    win.focus_check.setChecked(focus_was_on)        # the user's own setting
     closing()
 
     failed = [r for r in results if r["status"] == "FAIL"]

@@ -71,7 +71,10 @@ Desktop, or run:
    has been, which shows whether an adjustment helped). *Grid* sets how many
    regions across, *Opacity* how strongly they cover the image, and **Click
    faster when sharper** (off by default) follows the whole frame's
-   sharpness by ear. The settings are remembered between sessions.
+   sharpness by ear; it falls silent when no frames arrive. The settings are
+   remembered between sessions. With the stabilized live view locked, the
+   colours move with the image and are left off a frame that did not
+   register.
    Sharpness is the contrast of capillary-scale detail (about 5–12 µm at
    3.26 µm/px) with sensor noise taken out, so it doesn't change with
    brightness. It is measured about ten times a second in a separate thread

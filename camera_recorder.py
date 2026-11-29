@@ -3539,16 +3539,18 @@ def sharpness_legend(width=90, height=14):
     return QtGui.QPixmap.fromImage(qimg.copy())
 
 
-def paint_sharpness(pix, result, opacity):
+def paint_sharpness(pix, result, opacity, shift=(0.0, 0.0)):
     """Draw a SharpnessResult over a preview pixmap, in place: each grid cell
     washed with its colour, a frame around the best-focused cell, and a bar
     at the right edge filled to the whole frame's sharpness, with a white
     line at the best cell's and a thin one at the best the frame has been
-    lately."""
+    lately. shift: how far (x, y, in pixmap pixels) the image in the pixmap
+    has been moved; the grid moves with it, off the border that leaves."""
     w, h = pix.width(), pix.height()
     rows, cols = result.cells.shape
     p = QtGui.QPainter(pix)
     p.setPen(QtCore.Qt.NoPen)
+    p.translate(int(round(shift[0])), int(round(shift[1])))
     alpha = 255 * opacity / 100.0
     xs = np.linspace(0, w, cols + 1).round().astype(int)
     ys = np.linspace(0, h, rows + 1).round().astype(int)
@@ -3567,6 +3569,7 @@ def paint_sharpness(pix, result, opacity):
         p.drawRect(rect.adjusted(t, t, -t, -t))
         p.setPen(QtGui.QPen(QtGui.QColor(255, 255, 255), t))
         p.drawRect(rect.adjusted(t, t, -t, -t))
+    p.resetTransform()
     # the bar: opaque whatever the opacity, so it can be read at a glance
     bw = max(18, w // 20)
     x0 = w - bw
@@ -3590,12 +3593,13 @@ def paint_sharpness(pix, result, opacity):
 class FocusClicker:
     """Clicks faster as the whole frame gets sharper: about 1.5 a second
     when blurred, 12 when sharp. QtMultimedia is loaded only when the clicks
-    are switched on; without it (or a sound device) start() says why."""
+    are switched on; without it (or a sound device) start() says why.
+    score() gives the sharpness now, or None while there is none to hear."""
 
-    def __init__(self, parent):
+    def __init__(self, parent, score):
         self.parent = parent
         self.effect = None
-        self.score = None
+        self.score = score
         self.timer = QtCore.QTimer(parent)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self._tick)
@@ -3626,10 +3630,9 @@ class FocusClicker:
 
     def stop(self):
         self.timer.stop()
-        self.score = None
 
     def _tick(self):
-        score = self.score
+        score = self.score()
         if score is not None and self.effect is not None:
             self.effect.play()
         s = 0.0 if score is None else float(np.clip(score, 0.0, 1.0))
@@ -4303,7 +4306,9 @@ class MainWindow(QtWidgets.QMainWindow):
                 return
         self._display(frame)
 
-    def _display(self, frame):
+    def _display(self, frame, shift=(0.0, 0.0)):
+        """Show a preview image. shift: how far (x, y, in its pixels) it has
+        been moved from where the camera saw it."""
         if frame.ndim == 2:
             h, w = frame.shape
             qimg = QtGui.QImage(frame.data, w, h, w,
@@ -4315,9 +4320,13 @@ class MainWindow(QtWidgets.QMainWindow):
         pix = QtGui.QPixmap.fromImage(qimg.copy()).scaled(
             self.preview.size(), QtCore.Qt.KeepAspectRatio,
             QtCore.Qt.SmoothTransformation)
+        self._preview_plain = pix
         sharp = self._current_sharpness()
         if sharp is not None:
-            paint_sharpness(pix, sharp, self.focus_opacity.value())
+            pix = pix.copy()
+            k = pix.width() / w
+            paint_sharpness(pix, sharp, self.focus_opacity.value(),
+                            (shift[0] * k, shift[1] * k))
         self.preview.setPixmap(pix)
 
     # ---- stabilized live view -------------------------------------------------
@@ -4443,12 +4452,14 @@ class MainWindow(QtWidgets.QMainWindow):
     def _live_display(self, frame, offset):
         """Show a preview shifted back into place. A frame that didn't
         register (a blink, a saccade) isn't shown: the last stabilized one
-        stays. Shifted by the last good offset instead, it would jump by as
+        stays, without the focus colours, which no longer describe it. Shifted by the last good offset instead, it would jump by as
         much as the eye moved. offset None: no offset came in time; the
         frame is shown at the last good one rather than freezing the view."""
         if offset is not None and offset[2]:
             dx, dy = offset[0], offset[1]
         elif offset is not None:
+            if self._preview_plain is not None:
+                self.preview.setPixmap(self._preview_plain)
             return
         elif self._live_hold is not None:
             dx, dy = self._live_hold
@@ -4460,7 +4471,7 @@ class MainWindow(QtWidgets.QMainWindow):
         m = np.float32([[1, 0, -dx * s], [0, 1, -dy * s]])
         self._display(cv2.warpAffine(frame, m, (frame.shape[1], frame.shape[0]),
                                      flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT,
-                                     borderValue=0))
+                                     borderValue=0), (-dx * s, -dy * s))
 
     # ---- focus overlay ----------------------------------------------------------
     def _build_focus_box(self, side):
@@ -4533,10 +4544,12 @@ class MainWindow(QtWidgets.QMainWindow):
         side.addWidget(box)
 
         self._sharp_result = None
+        self._preview_plain = None      # the preview on screen, without the colours
         self._sharp_worker = SharpnessWorker(self.sharpness_ready.emit,
                                              self.focus_grid.currentData(),
                                              self.focus_mode.currentData())
-        self._clicker = FocusClicker(self)
+        self._clicker = FocusClicker(
+            self, lambda: getattr(self._current_sharpness(), "whole", None))
         self.sharpness_ready.connect(self._on_sharpness)
         self.focus_check.toggled.connect(self._focus_toggled)
         self.focus_mode.currentIndexChanged.connect(self._focus_settings_changed)
@@ -4560,7 +4573,6 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             self._sharp_worker.stop()
             self._sharp_result = None
-            self._clicker.score = None
         if self.cam_thread is not None:
             self.cam_thread.sharpness = self._sharp_worker if on else None
         self.focus_sound.setEnabled(on)
@@ -4596,7 +4608,6 @@ class MainWindow(QtWidgets.QMainWindow):
                 or result.cells.shape[1] != self.focus_grid.currentData()):
             return
         self._sharp_result = result
-        self._clicker.score = result.whole
 
     def _current_sharpness(self):
         """The measurement to draw, or None when off or out of date (a
@@ -4605,7 +4616,6 @@ class MainWindow(QtWidgets.QMainWindow):
         if r is None or not self.focus_check.isChecked():
             return None
         if time.monotonic() - r.t > SHARPNESS_MAX_AGE_S:
-            self._clicker.score = None
             return None
         return r
 
