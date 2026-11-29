@@ -34,8 +34,10 @@ is far shorter.
 
 Installed, the app keeps recordings in `Documents\LIMBUS\recordings` (and
 stabilization results beside them), never in its program folder, and
-writes errors to `%LOCALAPPDATA%\LIMBUS\limbus.log`. An uninstall removes
-the program folder and shortcuts but leaves the recordings. Installing a new
+writes errors to `%LOCALAPPDATA%\LIMBUS\limbus.log`. Its focus-overlay
+settings are remembered in `%APPDATA%\LIMBUS\recorder.ini`. An uninstall
+removes the program folder and shortcuts but leaves the recordings and that
+settings file. Installing a new
 version over an old one replaces `runtime\` and `app\` wholesale.
 
 Without a GPU, stabilization and vesselmap run on the CPU (slower, same
@@ -45,8 +47,9 @@ results), and the Camera tab's live stabilization says it needs a GPU.
 
 **LIMBUS Self-Test** (or `runtime\python.exe -s app\e2e\app_scenarios.py`)
 drives the installed app end to end, with a replay camera playing a
-synthetic vessel scene that drifts by a known amount. It records with every
-video preset, captures bursts and a snapshot (checked bit-exact), plays them
+synthetic vessel scene that drifts by a known amount. It checks that the
+focus overlay is measured and drawn (keeping its settings in the test's work
+folder, not yours), records with every video preset, captures bursts and a snapshot (checked bit-exact), plays them
 back, stabilizes with both methods (checked against the known drift), finds
 vessels with both segmenters, and checks that the app, its analysis, and
 every DLL they load come from the installation alone. With a Basler camera
