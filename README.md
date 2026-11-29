@@ -56,10 +56,30 @@ Desktop, or run:
    NVIDIA GPU with PyTorch (see *Analysis on another computer*); it keeps
    up with every frame from full frame (32 fps) to a 60-row strip (400 fps)
    on an RTX 3080. See `analysis/stabilize/METHODS.md` §15.
-4. **⦿ Capture burst** saves a fixed number of frames as individual
+4. **Focus overlay** colours the live image by how sharp each region is,
+   in large blocks meant to be read out of the corner of the eye while your
+   hands are on the slit lamp: deep blue is blurred, bright yellow sharp.
+   The sharpest region gets a white frame, and the bar at the right edge
+   fills with the whole frame's sharpness (white line: the best region;
+   thin grey line, on the absolute scale: the best the whole frame has been
+   lately). Glare and
+   areas too dark to judge stay uncoloured. It is on by default; **F**
+   switches it off and on from anywhere in the window. *Colours* is either
+   **Absolute** (a fixed scale, so a colour always means the same
+   sharpness) or **Relative to recent best** (each region against the best
+   it has shown in the last half minute or so: yellow means as sharp as it
+   has been, which shows whether an adjustment helped). *Grid* sets how many
+   regions across, *Opacity* how strongly they cover the image, and **Click
+   faster when sharper** (off by default) follows the whole frame's
+   sharpness by ear. The settings are remembered between sessions.
+   Sharpness is the contrast of capillary-scale detail (about 5–12 µm at
+   3.26 µm/px) with sensor noise taken out, so it doesn't change with
+   brightness. It is measured about ten times a second in a separate thread
+   that only reads the frames; what is recorded is unaffected.
+5. **⦿ Capture burst** saves a fixed number of frames as individual
    lossless TIFFs — see *TIFF bursts* below. This is the mode to use for
    measurement: unlike video, it keeps all 12 bits.
-5. Camera settings (right-hand panel):
+6. Camera settings (right-hand panel):
    - **Frame rate** — frames per second of preview and recording.
    - **Auto brightness** — let the camera pick exposure and gain
      automatically (on by default). Turn it off for manual control. Either
@@ -95,7 +115,7 @@ Desktop, or run:
      incomplete frames, re-read from the camera twice a second. Values
      marked *(auto)* are being chosen by the camera, and you can watch
      them adapt.
-6. **Save to** — change or open the folder where recordings are stored.
+7. **Save to** — change or open the folder where recordings are stored.
 
 ## TIFF bursts
 
@@ -281,6 +301,7 @@ python analysis/tests/test_live.py            # live stabilization vs known moti
 | `analysis/tests/` | synthetic ground-truth and smoke tests |
 | `notebooks/` | the analysis notebooks, with their own README (`notebooks/README.md`) |
 | `benchmarks/` | camera, encoder and disk benchmarks, and GUI tests of the app |
+| `tests/` | tests of the recorder that need no camera: the focus overlay's sharpness measure, and that recording with it on is bit-exact (`python -m pytest tests`) |
 | `tools/` | building and fetching the reference-data release |
 | `installer/`, `assets/` | the Windows installer (`installer/README.md`) and the app icon |
 | `e2e/` | end-to-end tests of the installed app (`app_scenarios.py`, also the Self-Test) and of the installer (`run_e2e.py`) |
