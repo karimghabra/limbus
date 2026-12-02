@@ -145,7 +145,8 @@ def process(burst_dir, d, video=False, keep=False, upto="stats", log_fn=print):
     if "stats" in todo and fitted and not os.path.exists(f"{d}/stats/vessels.csv"):
         timed("stats", lambda: run("vstats", [d, "--out", f"{d}/stats", "--name", name], log, threads=2, cap_gb=4.0, timeout_s=1800))
     if "video" in todo and mj.get("ok") and not os.path.exists(f"{d}/video.json"):
-        timed("video", lambda: run("playback", [d, name], log, threads=2, cap_gb=3.0, timeout_s=1800))
+        if os.path.exists(f"{d}/field/stab8.npy"): timed("video", lambda: run("playback", [d, name], log, threads=2, cap_gb=3.0, timeout_s=1800))
+        else: log_fn(f"  {name}: WARNING: no playback: its stabilised frames went after an earlier run without --video; delete {d} to process the burst again from its frames, or give --video (or --keep) on the first run")
     if not keep and (fj or not mj.get("ok", True)):              # the large intermediates go once the fit is through
         _rm(f"{d}/raw.npy"); _rm(f"{d}/patches")
         if not video or os.path.exists(f"{d}/video.json"): _rm(f"{d}/field/stab8.npy")
