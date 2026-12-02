@@ -172,9 +172,8 @@ The **Map** tab works on the current session, or on any folder of bursts
 burst's annotated playback* on the first build to get the playbacks), with
 its log, progress and **Cancel**; a cancelled build continues where it
 stopped next time. A quick map after a burst does not wait for a running
-build: the build is paused for it and then continues. The
-output goes to `SESSION/limbusmap/`, and **map.html**,
-**Dashboard** and **Output folder** open it outside the app. The viewer
+build: the build is paused for it and then continues. The output goes
+to `SESSION/limbusmap/`, and **map.html**, **Dashboard** and **Output folder** open it outside the app. The viewer
 shows the map at full resolution: wheel to zoom, drag to pan, double-click to
 fit, with the network and the coverage as layers. Click a vessel (or pick it
 in the sortable **Vessels** table, which follows the map and vice versa) to
