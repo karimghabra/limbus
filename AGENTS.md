@@ -13,7 +13,7 @@ This file is the project's committed home for project-intrinsic agent knowledge:
 - Session vessel map: `python -m limbusmap SESSION_DIR` (limbusmap/README.md) runs each burst step by step in
   subprocesses under memory caps (`limbusmap/burst.py`) and imports `notebooks/foundation.py` headless with two
   textual edits (`limbusmap/foundation_headless.py`): renaming `SHOW_PREVIEWS` or `workers` there breaks it.
-  `python -m pytest limbusmap/tests` (the synthetic-session test takes ~15 min once, then reuses `_work/`).
+  `python -m pytest limbusmap/tests` (the synthetic-session test takes ~10 min once, then reuses `_work/`).
 - Notebooks are marimo files; `marimo check notebooks/<name>.py` catches names defined in two cells.
 
 ## Maintaining this file

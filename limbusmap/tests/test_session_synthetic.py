@@ -8,15 +8,16 @@ with the same rules; one fixation alone 0.59-0.70 recall):
     merged network: recall >= 0.50, precision >= 0.85 against the true vessels of 10 um and wider;
     vessels joined across the seam; speeds reported; every output written.
 
-The run takes about 15 min the first time (6 threads); its outputs are kept in LIMBUSMAP_TEST_OUT (default
-_work/test_session_synthetic in the repository) and reused. Skipped where the synthetic bursts are not on disk
-(LIMBUSMAP_TWIN_EXAM points at the exam folder)."""
+The run takes about 10 min the first time (6 threads); its outputs are kept in LIMBUSMAP_TEST_OUT (default
+_work/test_session_synthetic in the repository) and reused. The bursts are the virtual exam's truth folder
+(exam_G9_s5: burst_exam_NN with their _truth folders), found through LIMBUSMAP_TWIN_EXAM or linked at
+_work/twin_exam_G9_s5; the test is skipped where they are not on disk."""
 import os, sys, json, csv
 import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT); sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-EXAM = os.environ.get("LIMBUSMAP_TWIN_EXAM", "/home/score/firstmate/data/limbus-hyperspline-twin/truth/exam_G9_s5")
+EXAM = os.environ.get("LIMBUSMAP_TWIN_EXAM", os.path.join(ROOT, "_work", "twin_exam_G9_s5"))
 NAMES = ["exam_01", "exam_02"]
 OUT = os.environ.get("LIMBUSMAP_TEST_OUT", os.path.join(ROOT, "_work", "test_session_synthetic"))
 
