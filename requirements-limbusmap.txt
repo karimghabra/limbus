@@ -1,0 +1,9 @@
+# limbusmap (one map of the vasculature from a recording session): python -m limbusmap --help
+# It runs the preprocessing notebook (notebooks/foundation.py), so it needs the notebooks' packages, plus a few.
+# Tested with Python 3.12: numpy 2.5.5, scipy 1.18.1, scikit-image 0.26.0, opencv 5.1.0, matplotlib 3.11.2,
+# marimo 0.26.0, ipython 9.19.1, networkx 3.7, imageio-ffmpeg 0.8.2, psutil 7.2.2, pillow 13.0.0.
+-r notebooks/requirements.txt
+networkx>=3.0
+psutil>=5.9          # the per-step memory watchdog on Windows
+imageio-ffmpeg       # H.264 encoding of the optional per-burst playbacks (--video)
+pytest               # limbusmap/tests

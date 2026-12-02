@@ -10,3 +10,5 @@ tifffile>=2024.1
 # The Review tab's vessel overlay: each segmenter (analysis/segmentation/plugins)
 # needs its own packages. stabilization_mask: scikit-image. vesselmap:
 # requirements-vesselmap.txt.
+# The session vessel map (python -m limbusmap, limbusmap/README.md):
+# requirements-limbusmap.txt.

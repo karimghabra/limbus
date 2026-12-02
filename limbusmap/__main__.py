@@ -1,0 +1,40 @@
+"""python -m limbusmap SESSION_DIR [-o OUT] [--quick [BURST]] [--protocol] ...  (see limbusmap/README.md)"""
+import argparse, os, sys, time
+
+
+def protocol_text():
+    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "README.md"); s = open(p, encoding="utf-8").read()
+    a, b = s.find("<!-- protocol -->"), s.find("<!-- /protocol -->")
+    return s[a + len("<!-- protocol -->"):b].strip() if a >= 0 and b > a else s
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="python -m limbusmap", description="One map of the vasculature from the bursts of a recording session: each burst stabilised and fitted "
+                                 "(vessel network, junctions and crossings, diameter, red-cell speed and direction), the bursts registered jointly, the networks merged.")
+    ap.add_argument("session", nargs="?", help="folder holding the recorder's burst_* folders of one session (or one burst folder)")
+    ap.add_argument("-o", "--out", help="output folder (default: SESSION/limbusmap)")
+    ap.add_argument("--quick", nargs="?", const="", metavar="BURST", help="quick look between recordings: place the newest burst (or BURST) on the map so far, in a minute or two")
+    ap.add_argument("--show", action="store_true", help="with --quick: open the coverage map when it is ready")
+    ap.add_argument("--bursts", nargs="*", help="only these bursts of the session (names like 2026-11-27_11-29-57)")
+    ap.add_argument("--video", action="store_true", help="also write each burst's annotated playback (H.264, slower)")
+    ap.add_argument("--keep", action="store_true", help="keep the large intermediate files (raw frames, patches)")
+    ap.add_argument("--threads", type=int, default=6, help="thread budget for the whole run (default 6)")
+    ap.add_argument("--protocol", action="store_true", help="print the recording protocol for a map and stop")
+    a = ap.parse_args(argv)
+    if a.protocol:
+        print(protocol_text()); return 0
+    if not a.session: ap.error("SESSION_DIR is needed (or --protocol)")
+    os.environ["LIMBUSMAP_THREADS"] = str(max(1, a.threads))
+    for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"): os.environ.setdefault(k, "2")
+    import cv2; cv2.setNumThreads(2)
+    from . import session as S, burst as BU
+    BU.THREADS = max(1, a.threads)
+    out = os.path.abspath(a.out or os.path.join(a.session, "limbusmap")); os.makedirs(out, exist_ok=True)
+    log = S.Log(os.path.join(out, "run.log")); log(f"=== limbusmap {'quick' if a.quick is not None else 'full'} run {time.strftime('%Y-%m-%d %H:%M:%S')} -> {out}")
+    if a.quick is not None: S.run_quick(a.session, out, burst=a.quick or None, show=a.show, log=log)
+    else: S.run_full(a.session, out, names=a.bursts, video=a.video, keep=a.keep, log=log)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

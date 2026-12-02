@@ -267,6 +267,20 @@ python analysis/tests/test_segmentation.py    # the segmenter contract behind th
 python analysis/tests/test_live.py            # live stabilization vs known motion (GPU)
 ```
 
+## Vessel map of a patient (limbusmap)
+
+`python -m limbusmap SESSION_DIR` turns one session's bursts (several
+fixations over an area) into one map of the vasculature: each burst is
+stabilised and its vessel network fitted (junctions, crossings, diameter,
+red-cell speed and direction), the bursts are registered jointly, and the
+networks are merged. It writes a zoomable `map.html`, the map image, per-vessel
+tables, a coverage map and a statistics page. Between recordings,
+`python -m limbusmap SESSION_DIR --quick --show` places the newest burst on
+the map so far in a minute or two. Install with
+`pip install -r requirements-limbusmap.txt`; how to record a session for a map
+is printed by `python -m limbusmap --protocol`. Details:
+[`limbusmap/README.md`](limbusmap/README.md).
+
 ## Repository layout
 
 | Path | Contents |
@@ -275,6 +289,7 @@ python analysis/tests/test_live.py            # live stabilization vs known moti
 | `analysis/stabilize/` | offline stabilization package, with `METHODS.md` |
 | `analysis/segmentation/` | the vessel overlay's segmenters (`plugins/`), their runner and the overlay format |
 | `analysis/limbusflow/` | red-cell velocimetry used by vesselmap's flow step |
+| `limbusmap/` | one vessel map from a session's bursts (`python -m limbusmap`), with its own README and recording protocol |
 | `vesselmap/` | the spline-network vessel map (`python -m vesselmap`), with its own README |
 | `synth/` | the synthetic conjunctiva: an anatomical 3D vessel network, its blood flow and red cells, and the camera, with exact ground truth (`synth/README.md`) |
 | `docs/` | specifications: `synthetic_conjunctiva_anatomy.md` (every source of the synthetic conjunctiva) and `synthetic_conjunctiva_validation.md` |

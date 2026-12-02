@@ -1,0 +1,52 @@
+"""Joint registration on fields cut from one image with known offsets: the overlapping fields are placed within a
+pixel or two of the truth, a field that overlaps nothing is its own island, and the map outputs are written."""
+import os, sys, math
+import numpy as np, cv2
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from limbusmap import register as RG, sessionmap as SM
+from limbusmap.mosaic import UM
+
+
+def tissue(h=1100, w=2600, seed=3):
+    """an image with vessel-like structure: random smooth dark curves of several widths on a textured background"""
+    rng = np.random.default_rng(seed); img = np.full((h, w), 0.0, np.float32)
+    for _ in range(140):
+        n = 40; p = np.cumsum(rng.normal(0, 1, (n, 2)), 0) * rng.uniform(4, 14) + rng.uniform([0, 0], [w, h])
+        p = cv2.GaussianBlur(p.reshape(-1, 1, 2).astype(np.float32), (1, 9), 3).reshape(-1, 2)
+        cv2.polylines(img, [np.round(p * 4).astype(np.int32).reshape(-1, 1, 2)], False, float(rng.uniform(0.05, 0.3)), int(rng.choice([1, 2, 3, 5, 8])), cv2.LINE_AA, 2)
+    img = cv2.GaussianBlur(img, (0, 0), 1.2) + cv2.GaussianBlur(rng.normal(0, 0.02, (h, w)).astype(np.float32), (0, 0), 6)
+    return img
+
+
+def field(img, x0, y0, w, h, name):
+    od = img[y0:y0 + h, x0:x0 + w].copy(); valid = np.ones((h, w), bool); valid[:6] = valid[-6:] = False; valid[:, :6] = valid[:, -6:] = False
+    m8 = np.clip(200 - od * 400, 0, 255).astype(np.uint8)
+    F = dict(name=name, kind="quick", dir="", od=od, valid=valid, mean8=m8, shape=(h, w), origin=(0, 0), axis=np.array([w / 2, h / 2], float), raw_size=(w, h), fit={}, merge={})
+    return RG.prepare(F)
+
+
+def test_joint_registration_and_islands(tmp_path):
+    img = tissue(); w, h = 900, 420
+    offs = {"a": (100, 80), "b": (520, 140), "c": (300, 300), "far": (1650, 600)}       # a-b 46 %, a-c 37 %, b-c 47 % overlap; far overlaps nothing
+    big = np.zeros((1100, 2600), np.float32); big[:, :] = img
+    big[:, 1450:] = tissue(seed=11)[:, 1450:]                                          # the far field shows other tissue
+    fields = [field(big, x, y, w, h, n) for n, (x, y) in offs.items()]
+    R = RG.register(fields, log=lambda *a: None)
+    isl = {tuple(sorted(i["fields"])) for i in R["islands"]}
+    assert ("a", "b", "c") in isl and ("far",) in isl, isl
+    # relative positions of the axis points against the truth (the map is flat here: globe curvature over 2 mm is under 1 um)
+    P = R["poses"]
+    for n in ("b", "c"):
+        est = (P[n][:2] - P["a"][:2]) / UM; true = np.subtract(offs[n], offs["a"])
+        assert np.linalg.norm(est - true) < 2.0, (n, est, true)
+        assert abs(math.degrees(P[n][2] - P["a"][2])) < 0.3
+    # the coverage and mosaic of the island
+    fl = [F for F in fields if F["name"] in ("a", "b", "c")]; poses = {F["name"]: P[F["name"]] for F in fl}
+    from limbusmap.session import _extent
+    origin, shape = _extent(fl, poses)
+    cov, info = SM.coverage_image(fl, poses, origin, shape, RG.RE_UM, newest="c")
+    true_area = len(np.unique(np.concatenate([(np.arange(y + 6, y + h - 6)[:, None] * 10000 + np.arange(x + 6, x + w - 6)[None]).ravel() for x, y in (offs[k] for k in "abc")]))) * (UM / 1000) ** 2
+    assert abs(info["area_mm2"] - true_area) / true_area < 0.05, (info, true_area)
+    img_m, cover = SM.mosaic(fl, poses, origin, shape)
+    assert cover.max() == 3 and np.isfinite(img_m).mean() > 0.5
