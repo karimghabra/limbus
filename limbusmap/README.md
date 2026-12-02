@@ -39,7 +39,8 @@ python -m limbusmap SESSION_DIR --quick --show
 ```
 
 takes the newest burst of the session (or `--quick BURST_NAME`), averages its sharp frames on one reference frame and
-places it on the map so far, in about a minute for a 20 s strip (most of it reading the frames). It prints which
+places it on the map so far: 22 s for a 5 s strip, 75 s for a 20 s strip, 2.6 min for a 43 s strip on this machine
+(most of it reading the frames). It prints which
 earlier bursts it overlaps and writes `OUT/quick/map/coverage.png` (the new burst outlined in red) and
 `OUT/quick/map/mosaic.jpg`; `--show` opens the coverage map. A burst that overlaps nothing is reported as an island:
 record a field between it and the map before the patient leaves. Bursts with no quick look yet get one on the first
@@ -77,8 +78,10 @@ The recorder writes every burst into its recordings folder; put one patient's bu
 pick them with `--bursts NAME ...`). The output goes to `SESSION_DIR\limbusmap` unless `-o` says otherwise. On
 Windows the per-step memory cap is enforced by the watchdog only (no address-space limit).
 
-Time on this machine (6 threads): about 6 min for a 5 s strip and 15-25 min for a 20 s strip of 1920 x 632 px; the
-map step takes a few seconds per burst. Full frames take about twice as long as strips.
+Time on this machine (6 threads), measured on the recordings of 2026-11-27 (1920 x 632 px strips at 59 fps): 6 min
+for a 5 s burst, 16 min for a 17-20 s span; the map of three bursts takes 15 s. Peak memory 2 GB per process, about
+4 GB in all (two tiles are preprocessed at a time). Full frames have about twice the pixels of a strip: expect about
+twice the time.
 
 ## Tests
 
@@ -133,5 +136,5 @@ eight-fixation exam.
       the area you want mapped.
 - [ ] Optional: one field recorded twice (blink, re-fixate, same target) gives a repeatability check.
 
-**After the session**: `python -m limbusmap SESSION` (15-25 min per 20 s strip), then open `OUT/map/map.html`.
+**After the session**: `python -m limbusmap SESSION` (about 16 min per 20 s strip), then open `OUT/map/map.html`.
 <!-- /protocol -->
