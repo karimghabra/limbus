@@ -300,28 +300,20 @@ def test_quick_map_after_each_burst_never_costs_a_frame(app, work):
         win.close()
 
 
-class StandInJob(QtCore.QObject):
-    """a limbusmap run that only finishes when told to"""
-    line = QtCore.pyqtSignal(str)
-    done = QtCore.pyqtSignal(int)
+class StandInJob(maptab.MapJob):
+    """a limbusmap run that only finishes when told to; its pauses are the
+    real ones, over a process tree that only records being suspended"""
     started = []
 
-    def __init__(self, kind, args, python, flags, parent=None, burst=None):
-        super().__init__(parent)
-        self.kind, self.args, self.burst = kind, args, burst
-        self.paused, self.paused_s, self.t_start = False, 0.0, 0.0
-        self.cancelled = self.finished = False
-        self.tail = []
-
     def start(self):
+        self.t_start = maptab.time.time()
         StandInJob.started.append(self)
 
     def running(self):
-        return not self.finished
+        return not getattr(self, "finished", False)
 
-    def pause(self, on):
-        if self.running():
-            self.paused = on
+    def pid(self):
+        return 1
 
     def finish(self, code):
         self.finished = True
@@ -332,8 +324,25 @@ class StandInJob(QtCore.QObject):
         self.finish(-1)
 
 
-def test_a_quick_map_goes_before_a_running_full_build(app, work, monkeypatch):
+class Clock:
+    def __init__(self):
+        self.t = 1000.0
+
+    def time(self):
+        return self.t
+
+    def __getattr__(self, name):
+        import time
+        return getattr(time, name)
+
+
+@pytest.fixture
+def stand_in_tab(app, work, monkeypatch):
+    """a Map tab on a session of two bursts whose runs are stand-ins"""
+    clock, tree = Clock(), []
     monkeypatch.setattr(maptab, "MapJob", StandInJob)
+    monkeypatch.setattr(maptab, "time", clock)
+    monkeypatch.setattr(maptab, "suspend_tree", lambda pid, on: tree.append(on) or True)
     StandInJob.started = []
     session = os.path.join(work, "patient")
     for n in ("burst_a", "burst_b"):
@@ -341,49 +350,84 @@ def test_a_quick_map_goes_before_a_running_full_build(app, work, monkeypatch):
     main = QtWidgets.QWidget()
     main.output_dir, main.recording, main.bursting = work, False, False
     tab = maptab.MapTab(main)
-    try:
-        tab.env = None
-        tab.set_folder(session)
-        tab.build_full()
-        full = StandInJob.started[-1]
-        assert full.kind == "full"
+    tab.env = None
+    tab.set_folder(session)
+    yield tab, main, session, clock, tree
+    tab.shutdown()
+    tab.deleteLater()
 
-        # the build is paused, not stopped, while the quick map runs
-        tab.request_quick(os.path.join(session, "burst_b"))
-        quick = StandInJob.started[-1]
-        assert quick.kind == "quick" and quick.burst == "b"
-        assert full.paused and not full.cancelled
-        assert "paused for it and continues afterwards" in tab.session_box.result.text(), tab.session_box.result.text()
 
-        # a capture meanwhile pauses the quick map; its end does not wake the build early
-        main.recording = True
-        tab._poll()
-        assert quick.paused and full.paused
-        main.recording = False
-        tab._poll()
-        assert not quick.paused and full.paused and tab.job is quick
+def buttons(tab):
+    return tab.quick_btn.isEnabled(), tab.full_btn.isEnabled(), tab.cancel_btn.isEnabled()
 
-        # the quick map ends while the camera captures: the build waits for the capture, then goes on
-        main.recording = True
-        quick.finish(0)
-        tab._poll()
-        assert full.paused and tab.job is None
-        main.recording = False
-        tab._poll()
-        assert tab.job is full and not full.paused and not full.cancelled
-        assert len(StandInJob.started) == 2
 
-        # Cancel while a quick map runs stops the paused build, too
-        tab.request_quick(os.path.join(session, "burst_b"))
-        quick = StandInJob.started[-1]
-        assert full.paused and quick.kind == "quick"
-        tab.cancel()
-        assert tab.job is None and full.cancelled and quick.cancelled
-        tab._poll()
-        assert tab.job is None and StandInJob.started[-1] is quick
-    finally:
-        tab.shutdown()
-        tab.deleteLater()
+def test_a_quick_map_goes_before_a_running_full_build(stand_in_tab):
+    tab, main, session, clock, tree = stand_in_tab
+    tab.build_full()
+    full = StandInJob.started[-1]
+    assert full.kind == "full"
+
+    # the build is held, not stopped, while the quick map runs
+    tab.request_quick(os.path.join(session, "burst_b"))
+    quick = StandInJob.started[-1]
+    assert quick.kind == "quick" and quick.burst == "b"
+    assert full.held and full.suspended and not full.cancelled and tree == [True]
+    assert "paused for it and continues afterwards" in tab.session_box.result.text(), tab.session_box.result.text()
+    assert buttons(tab) == (False, False, True)
+
+    # a capture meanwhile pauses the quick map; its end does not wake the build early
+    main.recording = True
+    tab._poll()
+    assert quick.suspended and full.suspended
+    main.recording = False
+    tab._poll()
+    assert not quick.suspended and full.suspended and tab.job is quick
+
+    # the quick map ends while the camera captures: the build stays held, and
+    # counts as running (no second build can start), until the capture ends
+    main.recording = True
+    quick.finish(0)
+    tab._poll()
+    assert full.suspended and tab.job is None
+    assert buttons(tab) == (False, False, True)
+    tab.build_full()
+    assert len(StandInJob.started) == 2
+    main.recording = False
+    tab._poll()
+    assert tab.job is full and not full.suspended and not full.cancelled
+    assert len(StandInJob.started) == 2 and full.paused_s == 0
+
+    # Cancel while a quick map runs stops the held build, too
+    tab.request_quick(os.path.join(session, "burst_b"))
+    quick = StandInJob.started[-1]
+    assert full.held and quick.kind == "quick"
+    tab.cancel()
+    assert tab.job is None and full.cancelled and quick.cancelled
+    tab._poll()
+    assert tab.job is None and StandInJob.started[-1] is quick
+    assert buttons(tab) == (True, True, False)
+
+
+def test_a_quick_map_right_after_a_capture_holds_the_build(stand_in_tab):
+    """the recorder hands over the saved burst before the poll has woken the
+    build from its pause for the capture (camera_recorder.py)"""
+    tab, main, session, clock, tree = stand_in_tab
+    tab.build_full()
+    full = StandInJob.started[-1]
+    tab.progress.setFormat("burst 1 of 2: a")
+    main.bursting = True
+    tab._poll()
+    assert full.paused and tab.progress.format() == "paused while the camera captures"
+    clock.t += 20                                   # the capture
+    main.bursting = False
+    tab.request_quick(os.path.join(session, "burst_b"))
+    quick = StandInJob.started[-1]
+    assert quick.kind == "quick" and full.held and not full.paused and full.suspended
+    clock.t += 90                                   # the quick map
+    quick.finish(0)
+    assert tab.job is full and not full.suspended and tree == [True, False]
+    assert tab.progress.format() == "burst 1 of 2: a"
+    assert full.paused_s == 20
 
 
 WATCHER = r"""
@@ -409,6 +453,7 @@ def test_killing_a_run_never_lets_it_see_a_step_die(work):
         assert len(tree) == 2
         maptab.kill_tree(p.pid)
         p.wait(10)
-        for q in tree:
-            assert not q.is_running() or q.status() == "zombie"
+        import psutil
+        _gone, alive = psutil.wait_procs(tree, timeout=10)
+        assert not alive
         assert not os.path.exists(marker)

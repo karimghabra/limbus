@@ -219,7 +219,9 @@ class MapJob(QtCore.QObject):
         self.kind, self.args, self.burst = kind, args, burst
         self.python, self.flags = python, list(flags)
         self.proc = None
-        self.paused = False
+        self.paused = False             # while the camera captures
+        self.held = False               # while a quick map runs
+        self.suspended = False
         self.paused_s = 0.0
         self._paused_at = None
         self.t_start = None
@@ -253,16 +255,28 @@ class MapJob(QtCore.QObject):
     def pid(self):
         return int(self.proc.processId() or 0) if self.proc is not None else 0
 
+    def _set(self, reason, on):
+        """suspended while paused or held: one reason ending leaves the other"""
+        if getattr(self, reason) == on or not self.running():
+            return False
+        want = on or (self.held if reason == "paused" else self.paused)
+        if want != self.suspended:
+            if not suspend_tree(self.pid(), want):
+                return False
+            self.suspended = want
+        setattr(self, reason, on)
+        return True
+
     def pause(self, on):
-        if on == self.paused or not self.running():
-            return
-        if suspend_tree(self.pid(), on):
-            self.paused = on
+        if self._set("paused", on):
             if on:
                 self._paused_at = time.time()
             elif self._paused_at:
                 self.paused_s += time.time() - self._paused_at
                 self._paused_at = None
+
+    def hold(self, on):
+        self._set("held", on)
 
     def cancel(self):
         if not self.running():
@@ -1101,12 +1115,19 @@ class MapTab(QtWidgets.QWidget):
     def set_folder(self, folder):
         """show this session folder; False while a job runs on another"""
         folder = os.path.abspath(folder) if folder else None
-        if self.job is not None and self.folder and folder != self.folder:
+        if not self.idle() and self.folder and folder != self.folder:
             return False                # the running job's folder stays in view
-        self.folder = folder
+        self._show_folder(folder)
+        return True
+
+    def _show_folder(self, folder):
+        self.folder = os.path.abspath(folder) if folder else None
         self._update_folder_label()
         self.refresh()
-        return True
+
+    def idle(self):
+        """no map running, none held for a quick map"""
+        return self.job is None and self.held is None
 
     def out_dir(self):
         return os.path.join(self.folder, "limbusmap") if self.folder else None
@@ -1172,8 +1193,9 @@ class MapTab(QtWidgets.QWidget):
             return
         if self.job is not None and self.pending_quick and self.job.kind == "full" and self.held is None:
             job = self.job
-            job.pause(True)
-            if job.paused:
+            job.hold(True)
+            if job.held:
+                self._capture_pause(False)
                 job.format_before_hold = self.progress.format()
                 self.held, self.job = job, None
                 self.log.appendPlainText(f"--- {datetime.now():%H:%M:%S} the full map is paused for the quick map "
@@ -1182,21 +1204,21 @@ class MapTab(QtWidgets.QWidget):
             return
         if self.pending_quick:
             burst, self.pending_quick = self.pending_quick, None
-            self.set_folder(os.path.dirname(burst))
+            self._show_folder(os.path.dirname(burst))
             self._start("quick", [self.folder, "-o", self.out_dir(), "--quick", short(burst),
                                   "--threads", str(QUICK_THREADS)], burst=short(burst))
         elif self.held is not None:
             job, self.held = self.held, None
-            self.set_folder(job.args[0])
+            self._show_folder(job.args[0])
             self.job = job
-            job.pause(False)
+            job.hold(False)
             self.log.appendPlainText(f"--- {datetime.now():%H:%M:%S} the full map continues after the quick map")
             self.progress.setRange(0, 0)
             self.progress.setFormat(job.format_before_hold)
             self._update_buttons()
 
     def build_full(self):
-        if self.job is not None or not self.folder or self.env is not None:
+        if not self.idle() or not self.folder or self.env is not None:
             return
         if not self._burst_dirs():
             self._banner("No burst in this session yet.", WARN)
@@ -1303,16 +1325,21 @@ class MapTab(QtWidgets.QWidget):
             self._env_checked(self._env_result[0])
         busy = self.capturing()
         self.session_box.active()
-        if self.job is not None:
-            was = self.job.paused
-            self.job.pause(busy)
-            if self.job.paused and not was:
-                self._format_before_pause = self.progress.format()
-                self.progress.setFormat("paused while the camera captures")
-            elif was and not self.job.paused:
-                self.progress.setFormat(getattr(self, "_format_before_pause", "running…"))
+        self._capture_pause(busy)
         if not busy and (self.pending_quick or self.held) and self.env is None:
             self._start_next()
+
+    def _capture_pause(self, on):
+        """the running job paused (or going on) for the camera, said on the bar"""
+        if self.job is None:
+            return
+        was = self.job.paused
+        self.job.pause(on)
+        if self.job.paused and not was:
+            self._format_before_pause = self.progress.format()
+            self.progress.setFormat("paused while the camera captures")
+        elif was and not self.job.paused:
+            self.progress.setFormat(getattr(self, "_format_before_pause", "running…"))
 
     def shutdown(self):
         """the window closes: leave no analysis running"""
@@ -1325,7 +1352,7 @@ class MapTab(QtWidgets.QWidget):
 
     def _update_buttons(self):
         ready = self.env is None and bool(self.folder)
-        idle = self.job is None
+        idle = self.idle()
         self.quick_btn.setEnabled(ready and idle)
         self.full_btn.setEnabled(ready and idle)
         self.cancel_btn.setEnabled(not idle)
