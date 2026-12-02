@@ -208,15 +208,15 @@ def solve_island(fields, pairs, Re, log=print):
         _, a, b, r = max(cand, key=lambda x: x[0]); rel = np.asarray(r["rel"], float)
         if a in poses: poses[b] = compose(poses[a], rel); left.discard(b)
         else: poses[a] = compose(poses[b], invert(rel)); left.discard(a)
-    start = {n: p.copy() for n, p in poses.items()}
+    start = {n: p.copy() for n, p in poses.items()}; ties, res = {}, {}
     for rnd in range(2):
-        ties = {}
+        tr = {}
         for a, b in itertools.combinations(names, 2):
             if overlap_px(FF[a], FF[b], poses[a], poses[b], Re) < 20000: continue
             t = pair_ties(FF[a], FF[b], poses[a], poses[b], Re, fine=rnd == 1)
-            if len(t["cc"]) >= 6: ties[(a, b)] = t
-        if not ties: break
-        poses, res = M.solve_poses(fields, ties, poses, root, Re, prior=start)
+            if len(t["cc"]) >= 6: tr[(a, b)] = t
+        if not tr: break
+        ties = tr; poses, res = M.solve_poses(fields, ties, poses, root, Re, prior=start)
         rr = np.concatenate([np.linalg.norm(r, axis=1) for r in res.values()])
         log(f"  island of {len(names)}: round {rnd}: {len(ties)} pairs, {len(rr)} blocks, median residual {np.median(rr):.2f} px, p90 {np.percentile(rr, 90):.2f} px")
     info = dict(fields=names, root=root, pairs=len(ties), ties=int(sum(len(t["cc"]) for t in ties.values())), median_residual_px=float(np.median(rr)) if ties else None,
