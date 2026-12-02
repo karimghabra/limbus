@@ -245,7 +245,7 @@ def test_session_folder_takes_the_captures(app, work):
         win.close()
 
 
-@pytest.mark.skipif(maptab.environment_problem(maptab.map_python(), False) is not None,
+@pytest.mark.skipif(maptab.environment_problem(sys.executable, False) is not None,
                     reason="the analysis environment (requirements-limbusmap.txt) is missing")
 def test_quick_map_after_each_burst_never_costs_a_frame(app, work):
     fps = 30.0
@@ -288,5 +288,82 @@ def test_quick_map_after_each_burst_never_costs_a_frame(app, work):
         assert len(bursts) == 3
         texts = [tab.burst_table.item(i, 2).text() for i in range(tab.burst_table.rowCount())]
         assert texts[0].startswith("not usable") and texts[2] in ("placed", "island 2"), texts
+
+        # an unusable newest burst leaves what is known of the others, and the map so far, in view
+        capture(app, win, 20)
+        assert wait_for(app, lambda: tab.job is None and tab.pending_quick is None, 600), tab.log.toPlainText()[-2000:]
+        assert "could not be used" in box.result.text(), box.result.text()
+        after = [tab.burst_table.item(i, 2).text() for i in range(tab.burst_table.rowCount())]
+        assert after[:3] == texts and after[3].startswith("not usable"), after
+        assert any("Quick look" in tab.view_combo.itemText(i) for i in range(tab.view_combo.count()))
     finally:
         win.close()
+
+
+class StandInJob(QtCore.QObject):
+    """a limbusmap run that only finishes when told to"""
+    line = QtCore.pyqtSignal(str)
+    done = QtCore.pyqtSignal(int)
+    started = []
+
+    def __init__(self, kind, args, python, flags, parent=None, burst=None):
+        super().__init__(parent)
+        self.kind, self.args, self.burst = kind, args, burst
+        self.paused, self.paused_s, self.t_start = False, 0.0, 0.0
+        self.cancelled = self.preempted = self.finished = False
+        self.tail = []
+
+    def start(self):
+        StandInJob.started.append(self)
+
+    def running(self):
+        return not self.finished
+
+    def pause(self, on):
+        pass
+
+    def finish(self, code):
+        self.finished = True
+        self.done.emit(code)
+
+    def cancel(self):
+        self.cancelled = True
+        self.finish(-1)
+
+
+def test_a_quick_map_goes_before_a_running_full_build(app, work, monkeypatch):
+    monkeypatch.setattr(maptab, "MapJob", StandInJob)
+    StandInJob.started = []
+    session = os.path.join(work, "patient")
+    for n in ("burst_a", "burst_b"):
+        os.makedirs(os.path.join(session, n))
+    main = QtWidgets.QWidget()
+    main.output_dir, main.recording, main.bursting = work, False, False
+    tab = maptab.MapTab(main)
+    try:
+        tab.env = None
+        tab.set_folder(session)
+        tab.build_full()
+        full = StandInJob.started[-1]
+        assert full.kind == "full"
+
+        tab.request_quick(os.path.join(session, "burst_b"))
+        quick = StandInJob.started[-1]
+        assert full.cancelled and quick.kind == "quick" and quick.burst == "b"
+        assert "continues afterwards" in tab.session_box.result.text(), tab.session_box.result.text()
+        assert "stops for the quick map" in tab.log.toPlainText()
+
+        quick.finish(0)
+        resumed = StandInJob.started[-1]
+        assert resumed is not quick and resumed.kind == "full" and resumed.args == full.args
+        assert tab.job is resumed
+
+        # Cancel while a quick map runs stops the build waiting behind it, too
+        tab.request_quick(os.path.join(session, "burst_b"))
+        quick = StandInJob.started[-1]
+        assert resumed.cancelled and quick.kind == "quick"
+        tab.cancel()
+        assert tab.job is None and StandInJob.started[-1] is quick
+    finally:
+        tab.shutdown()
+        tab.deleteLater()

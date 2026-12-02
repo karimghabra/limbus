@@ -171,7 +171,9 @@ The **Map** tab works on the current session, or on any folder of bursts
 (`python -m limbusmap SESSION`, about 16 min per 20 s burst; tick *with each
 burst's annotated playback* on the first build to get the playbacks), with
 its log, progress and **Cancel**; a cancelled build continues where it
-stopped next time. The output goes to `SESSION/limbusmap/`, and **map.html**,
+stopped next time. A quick map after a burst does not wait for a running
+build: the build stops for it and then continues where it stopped. The
+output goes to `SESSION/limbusmap/`, and **map.html**,
 **Dashboard** and **Output folder** open it outside the app. The viewer
 shows the map at full resolution: wheel to zoom, drag to pan, double-click to
 fit, with the network and the coverage as layers. Click a vessel (or pick it

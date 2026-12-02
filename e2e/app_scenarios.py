@@ -64,7 +64,7 @@ ap.add_argument("--expect-installed", action="store_true",
                 help="fail, rather than skip, the checks that only apply to an installed copy")
 ap.add_argument("--timeout", type=float, default=90, help="minutes before giving up (default 90)")
 ap.add_argument("--only", choices=["map"],
-                help="run only these scenarios (with the environment, the camera and closing)")
+                help="run only these scenarios (with the environment, the replay camera and closing)")
 ARGS = ap.parse_args()
 
 WORK = os.path.abspath(ARGS.work or tempfile.mkdtemp(prefix="limbus_e2e_"))

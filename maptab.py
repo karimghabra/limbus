@@ -101,13 +101,6 @@ def open_path(path):
 
 # ---- the analysis environment ---------------------------------------------------
 
-def map_python():
-    """the interpreter limbusmap runs in: $LIMBUS_MAP_PYTHON, else the app's
-    own (the installed app's runtime brings limbusmap's packages; a checkout
-    needs requirements-limbusmap.txt in its venv)"""
-    return os.environ.get("LIMBUS_MAP_PYTHON") or sys.executable
-
-
 def console_python(python):
     """python.exe for pythonw.exe: the one to run pip with"""
     d, b = os.path.split(python)
@@ -229,6 +222,7 @@ class MapJob(QtCore.QObject):
         self._paused_at = None
         self.t_start = None
         self.cancelled = False
+        self.preempted = False
         self.tail = []
 
     def start(self):
@@ -842,10 +836,11 @@ class MapTab(QtWidgets.QWidget):
         self.main = main
         self.installed = installed
         self.child_flags = list(child_flags)
-        self.python = map_python()
+        self.python = sys.executable
         self.env = "checking"           # "checking" | None (ready) | (what, fix)
         self.job = None
         self.pending_quick = None       # the newest burst waiting for a quick map
+        self.resume_full = None         # a full build stopped for a quick map: its arguments
         self.folder = None              # the session folder the tab shows
         self.data = None                # what is loaded in the viewer
         self.selected = None
@@ -1172,13 +1167,26 @@ class MapTab(QtWidgets.QWidget):
         self._start_next()
 
     def _start_next(self):
-        if self.job is not None or self.env is not None or self.capturing():
+        if self.env is not None or self.capturing():
+            return
+        if self.job is not None:
+            if self.pending_quick and self.job.kind == "full":
+                job = self.job
+                self.resume_full, job.preempted = job.args, True
+                self.log.appendPlainText(f"--- {datetime.now():%H:%M:%S} the full map stops for the quick map "
+                                         "and continues where it stopped afterwards")
+                job.cancel()
             return
         if self.pending_quick:
             burst, self.pending_quick = self.pending_quick, None
             self.set_folder(os.path.dirname(burst))
             self._start("quick", [self.folder, "-o", self.out_dir(), "--quick", short(burst),
                                   "--threads", str(QUICK_THREADS)], burst=short(burst))
+        elif self.resume_full:
+            args, self.resume_full = self.resume_full, None
+            self.set_folder(args[0])
+            self.log.appendPlainText(f"--- {datetime.now():%H:%M:%S} the full map continues after the quick map")
+            self._start("full", args)
 
     def build_full(self):
         if self.job is not None or not self.folder or self.env is not None:
@@ -1201,7 +1209,8 @@ class MapTab(QtWidgets.QWidget):
         if kind == "quick":
             self.progress.setRange(0, 0)
             self.progress.setFormat(f"quick map of {burst}…")
-            self.session_box.show_result(f"Quick map of {burst}: running…", INFO)
+            self.session_box.show_result(f"Quick map of {burst}: running…" + (
+                " The full map build stopped for it and continues afterwards." if self.resume_full else ""), INFO)
         else:
             self.progress.setRange(0, max(len(self._burst_dirs()), 1))
             self.progress.setValue(0)
@@ -1235,6 +1244,8 @@ class MapTab(QtWidgets.QWidget):
                                  f" after {took:.0f} s{pause}")
         if job.kind == "quick":
             self._quick_done(job, code)
+        elif job.preempted:
+            self.progress.setFormat("full map stopped for the quick map: it continues afterwards")
         else:
             self.progress.setFormat("done" if code == 0 else "cancelled: Build again to continue"
                                     if code == -1 else "stopped: see the log")
@@ -1271,6 +1282,7 @@ class MapTab(QtWidgets.QWidget):
         self.refresh(prefer="quick" if rec.get("ok") else None)
 
     def cancel(self):
+        self.resume_full = None
         if self.job is not None:
             self.job.cancel()
 
@@ -1288,13 +1300,13 @@ class MapTab(QtWidgets.QWidget):
                 self.progress.setFormat("paused while the camera captures")
             elif was and not self.job.paused:
                 self.progress.setFormat(getattr(self, "_format_before_pause", "running…"))
-        elif not busy and self.pending_quick and self.env is None:
+        if not busy and self.pending_quick and self.env is None:
             self._start_next()
 
     def shutdown(self):
         """the window closes: leave no analysis running"""
         self.timer.stop()
-        self.pending_quick = None
+        self.pending_quick = self.resume_full = None
         if self.job is not None:
             job, self.job = self.job, None
             job.cancel()
@@ -1349,10 +1361,11 @@ class MapTab(QtWidgets.QWidget):
                     k = os.path.basename(d)
                     self.view_combo.addItem("Full map" if k == "map" else f"Island {k[len('map_island'):]}", ("full", d))
             q = read_json(os.path.join(out, "quick", "quick.json"))
-            if q and q.get("ok") and q.get("island_dir"):
+            if q and q.get("island_dir"):
                 d = os.path.join(out, "quick", os.path.basename(os.path.normpath(q["island_dir"])))
                 if os.path.isfile(os.path.join(d, "mosaic.jpg")):
-                    self.view_combo.addItem(f"Quick look ({q.get('newest')})", ("quick", d))
+                    self.view_combo.addItem(f"Quick look ({q.get('newest')})" if q.get("ok") else "Quick look (map so far)",
+                                            ("quick", d))
         if not self.view_combo.count():
             self.view_combo.addItem("nothing built yet", None)
         idx = -1
@@ -1744,7 +1757,7 @@ def quick_message(rec):
     others = [f"{n} ({w})" for n, w in (rec.get("not_usable") or {}).items() if n != new]
     tail = (" Earlier bursts not usable: " + "; ".join(others) + ".") if others else ""
     if st == "unusable":
-        return f"✗ {new} could not be used: {rec.get('why')}. Record this field again.", BAD
+        return f"✗ {new} could not be used: {rec.get('why')}. Record this field again.{gaps}{tail}", BAD
     if st == "island":
         return (f"⚠ {new} overlaps no earlier burst: it is an island. Record a field between it and the map "
                 f"(30-50 % overlap with both) before the patient leaves.{gaps}{tail}"), WARN

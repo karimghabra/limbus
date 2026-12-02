@@ -154,9 +154,11 @@ def run_quick(session, out, burst=None, show=False, log=print):
     fields = _load_fields(out, [short(d) for d in dirs], log)
     qj = os.path.join(out, "quick", "quick.json")
     if not any(F["name"] == new for F in fields):
-        log(f"{new} could not be placed (no usable frames)")
-        json.dump(dict(ok=False, newest=new, why=why.get(new, "no usable frames"), status="unusable", message=f"{new}: not usable ({why.get(new, 'no usable frames')}): record this field again",
-                       t_s=round(time.time() - t0, 1), mode="quick"), open(qj, "w"), indent=1)
+        log(f"{new} could not be placed (no usable frames)"); why.setdefault(new, "no usable frames")
+        rec = make_map(out, fields, log, quick=True) if fields else dict(islands=[])
+        json.dump(dict(rec, ok=False, newest=new, why=why[new], status="unusable", message=f"{new}: not usable ({why[new]}): record this field again",
+                       island_dir=rec["islands"][0]["dir"] if rec["islands"] else None, not_usable=why,
+                       t_s=round(time.time() - t0, 1), mode="quick"), open(qj, "w"), indent=1, default=float)
         return dict(ok=False)
     rec = make_map(out, fields, log, newest=new, quick=True)
     where = [i for i in rec["islands"] if new in i["bursts"]][0]
