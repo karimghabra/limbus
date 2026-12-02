@@ -310,7 +310,7 @@ class StandInJob(QtCore.QObject):
         super().__init__(parent)
         self.kind, self.args, self.burst = kind, args, burst
         self.paused, self.paused_s, self.t_start = False, 0.0, 0.0
-        self.cancelled = self.preempted = self.finished = False
+        self.cancelled = self.finished = False
         self.tail = []
 
     def start(self):
@@ -320,7 +320,8 @@ class StandInJob(QtCore.QObject):
         return not self.finished
 
     def pause(self, on):
-        pass
+        if self.running():
+            self.paused = on
 
     def finish(self, code):
         self.finished = True
@@ -347,23 +348,67 @@ def test_a_quick_map_goes_before_a_running_full_build(app, work, monkeypatch):
         full = StandInJob.started[-1]
         assert full.kind == "full"
 
+        # the build is paused, not stopped, while the quick map runs
         tab.request_quick(os.path.join(session, "burst_b"))
         quick = StandInJob.started[-1]
-        assert full.cancelled and quick.kind == "quick" and quick.burst == "b"
-        assert "continues afterwards" in tab.session_box.result.text(), tab.session_box.result.text()
-        assert "stops for the quick map" in tab.log.toPlainText()
+        assert quick.kind == "quick" and quick.burst == "b"
+        assert full.paused and not full.cancelled
+        assert "paused for it and continues afterwards" in tab.session_box.result.text(), tab.session_box.result.text()
 
+        # a capture meanwhile pauses the quick map; its end does not wake the build early
+        main.recording = True
+        tab._poll()
+        assert quick.paused and full.paused
+        main.recording = False
+        tab._poll()
+        assert not quick.paused and full.paused and tab.job is quick
+
+        # the quick map ends while the camera captures: the build waits for the capture, then goes on
+        main.recording = True
         quick.finish(0)
-        resumed = StandInJob.started[-1]
-        assert resumed is not quick and resumed.kind == "full" and resumed.args == full.args
-        assert tab.job is resumed
+        tab._poll()
+        assert full.paused and tab.job is None
+        main.recording = False
+        tab._poll()
+        assert tab.job is full and not full.paused and not full.cancelled
+        assert len(StandInJob.started) == 2
 
-        # Cancel while a quick map runs stops the build waiting behind it, too
+        # Cancel while a quick map runs stops the paused build, too
         tab.request_quick(os.path.join(session, "burst_b"))
         quick = StandInJob.started[-1]
-        assert resumed.cancelled and quick.kind == "quick"
+        assert full.paused and quick.kind == "quick"
         tab.cancel()
+        assert tab.job is None and full.cancelled and quick.cancelled
+        tab._poll()
         assert tab.job is None and StandInJob.started[-1] is quick
     finally:
         tab.shutdown()
         tab.deleteLater()
+
+
+WATCHER = r"""
+import subprocess, sys
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+print("ready", flush=True)
+while child.poll() is None:
+    pass
+open(sys.argv[1], "w").write("the step died")
+"""
+
+
+@pytest.mark.skipif(not maptab._tree(os.getpid()), reason="needs psutil")
+def test_killing_a_run_never_lets_it_see_a_step_die(work):
+    """limbusmap's parent records a step that dies as the step's result
+    (limbusmap/burst.py): a kill must take the parent before it can notice"""
+    import subprocess
+    for k in range(10):
+        marker = os.path.join(work, f"seen{k}")
+        p = subprocess.Popen([sys.executable, "-c", WATCHER, marker], stdout=subprocess.PIPE, text=True)
+        assert p.stdout.readline().strip() == "ready"
+        tree = maptab._tree(p.pid)
+        assert len(tree) == 2
+        maptab.kill_tree(p.pid)
+        p.wait(10)
+        for q in tree:
+            assert not q.is_running() or q.status() == "zombie"
+        assert not os.path.exists(marker)

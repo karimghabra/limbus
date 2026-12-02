@@ -194,14 +194,16 @@ def suspend_tree(pid, on):
 
 
 def kill_tree(pid):
+    """the whole tree frozen first (the parent first), then killed: limbusmap
+    never sees one of its steps die and records that as the step's result"""
     if not pid:
         return
+    suspend_tree(pid, True)
     if sys.platform == "win32":
         subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True,
                        creationflags=NO_WINDOW)
-    for p in reversed(_tree(pid)):
+    for p in _tree(pid):
         try:
-            p.resume()
             p.kill()
         except Exception:
             pass
@@ -222,7 +224,6 @@ class MapJob(QtCore.QObject):
         self._paused_at = None
         self.t_start = None
         self.cancelled = False
-        self.preempted = False
         self.tail = []
 
     def start(self):
@@ -840,7 +841,7 @@ class MapTab(QtWidgets.QWidget):
         self.env = "checking"           # "checking" | None (ready) | (what, fix)
         self.job = None
         self.pending_quick = None       # the newest burst waiting for a quick map
-        self.resume_full = None         # a full build stopped for a quick map: its arguments
+        self.held = None                # a full build suspended while a quick map runs
         self.folder = None              # the session folder the tab shows
         self.data = None                # what is loaded in the viewer
         self.selected = None
@@ -1169,24 +1170,30 @@ class MapTab(QtWidgets.QWidget):
     def _start_next(self):
         if self.env is not None or self.capturing():
             return
+        if self.job is not None and self.pending_quick and self.job.kind == "full" and self.held is None:
+            job = self.job
+            job.pause(True)
+            if job.paused:
+                job.format_before_hold = self.progress.format()
+                self.held, self.job = job, None
+                self.log.appendPlainText(f"--- {datetime.now():%H:%M:%S} the full map is paused for the quick map "
+                                         "and continues afterwards")
         if self.job is not None:
-            if self.pending_quick and self.job.kind == "full":
-                job = self.job
-                self.resume_full, job.preempted = job.args, True
-                self.log.appendPlainText(f"--- {datetime.now():%H:%M:%S} the full map stops for the quick map "
-                                         "and continues where it stopped afterwards")
-                job.cancel()
             return
         if self.pending_quick:
             burst, self.pending_quick = self.pending_quick, None
             self.set_folder(os.path.dirname(burst))
             self._start("quick", [self.folder, "-o", self.out_dir(), "--quick", short(burst),
                                   "--threads", str(QUICK_THREADS)], burst=short(burst))
-        elif self.resume_full:
-            args, self.resume_full = self.resume_full, None
-            self.set_folder(args[0])
+        elif self.held is not None:
+            job, self.held = self.held, None
+            self.set_folder(job.args[0])
+            self.job = job
+            job.pause(False)
             self.log.appendPlainText(f"--- {datetime.now():%H:%M:%S} the full map continues after the quick map")
-            self._start("full", args)
+            self.progress.setRange(0, 0)
+            self.progress.setFormat(job.format_before_hold)
+            self._update_buttons()
 
     def build_full(self):
         if self.job is not None or not self.folder or self.env is not None:
@@ -1210,7 +1217,7 @@ class MapTab(QtWidgets.QWidget):
             self.progress.setRange(0, 0)
             self.progress.setFormat(f"quick map of {burst}…")
             self.session_box.show_result(f"Quick map of {burst}: running…" + (
-                " The full map build stopped for it and continues afterwards." if self.resume_full else ""), INFO)
+                " The full map is paused for it and continues afterwards." if self.held else ""), INFO)
         else:
             self.progress.setRange(0, max(len(self._burst_dirs()), 1))
             self.progress.setValue(0)
@@ -1233,6 +1240,10 @@ class MapTab(QtWidgets.QWidget):
             self.progress.setFormat("placing the bursts and merging the networks…")
 
     def _job_done(self, job, code):
+        if job is self.held:
+            self.held = None
+            self.log.appendPlainText(f"--- the paused full map ended (code {code}): Build again to continue")
+            return
         if job is not self.job:
             return
         self.job = None
@@ -1244,8 +1255,6 @@ class MapTab(QtWidgets.QWidget):
                                  f" after {took:.0f} s{pause}")
         if job.kind == "quick":
             self._quick_done(job, code)
-        elif job.preempted:
-            self.progress.setFormat("full map stopped for the quick map: it continues afterwards")
         else:
             self.progress.setFormat("done" if code == 0 else "cancelled: Build again to continue"
                                     if code == -1 else "stopped: see the log")
@@ -1282,7 +1291,9 @@ class MapTab(QtWidgets.QWidget):
         self.refresh(prefer="quick" if rec.get("ok") else None)
 
     def cancel(self):
-        self.resume_full = None
+        if self.held is not None:
+            job, self.held = self.held, None
+            job.cancel()
         if self.job is not None:
             self.job.cancel()
 
@@ -1300,16 +1311,17 @@ class MapTab(QtWidgets.QWidget):
                 self.progress.setFormat("paused while the camera captures")
             elif was and not self.job.paused:
                 self.progress.setFormat(getattr(self, "_format_before_pause", "running…"))
-        if not busy and self.pending_quick and self.env is None:
+        if not busy and (self.pending_quick or self.held) and self.env is None:
             self._start_next()
 
     def shutdown(self):
         """the window closes: leave no analysis running"""
         self.timer.stop()
-        self.pending_quick = self.resume_full = None
-        if self.job is not None:
-            job, self.job = self.job, None
-            job.cancel()
+        self.pending_quick = None
+        jobs, self.held, self.job = (self.held, self.job), None, None
+        for job in jobs:
+            if job is not None:
+                job.cancel()
 
     def _update_buttons(self):
         ready = self.env is None and bool(self.folder)
