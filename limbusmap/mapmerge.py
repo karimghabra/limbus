@@ -1,9 +1,9 @@
 """The fixations' networks merged into one.
 
-Every map pixel belongs to the field with a fit in which it lies deepest inside the fitted area (a field without
-a fit, its fit failed or never ran, owns no pixels: it has no vessels to carry there). Each field's vessels are
-carried into the map and cut to the field's own pixels; where a cut end meets a cut end of the neighbouring field
-(close by, running the opposite way) the two pieces are one vessel.
+Every map pixel belongs to the field with fitted vessels in which it lies deepest inside the fitted area (a field
+without any, its fit failed, never ran or kept no vessel, owns no pixels: it has no vessels to carry there). Each
+field's vessels are carried into the map and cut to the field's own pixels; where a cut end meets a cut end of the
+neighbouring field (close by, running the opposite way) the two pieces are one vessel.
 
 Ported from the virtual-exam large-area map prototype (mosaic_merge.py), with the parallax-depth path left out
 (every vessel is placed at the layer the registration locked on) and owner_map rendering each field over its own
@@ -16,8 +16,8 @@ from .mosaic import UM
 
 
 def owner_map(fields, poses, Re, pad=30):
-    """The map grid, each pixel's owner (index of the field with a fit in which it lies deepest inside the fitted
-    area, -1 none), and the number of fields (with a fit or not) that cover it."""
+    """The map grid, each pixel's owner (index of the field with fitted vessels in which it lies deepest inside the
+    fitted area, -1 none), and the number of fields (with vessels or not) that cover it."""
     cs = []
     for F in fields:
         h, w = F["shape"]; cs.append(M.canvas_to_map(F, np.array([[0, 0], [w, 0], [0, h], [w, h], [w / 2, 0], [w / 2, h], [0, h / 2], [w, h / 2]], float), poses[F["name"]], 0.0, Re))
@@ -34,7 +34,7 @@ def owner_map(fields, poses, Re, pad=30):
         o = origin + np.array([x0, y0], float); sub = (y1 - y0, x1 - x0)
         d = M.render_to_map(F, D, poses[F["name"]], o, sub, 1.0, Re=Re); v = M.render_to_map(F, F["valid"].astype(np.float32), poses[F["name"]], o, sub, 1.0, Re=Re) > 0.99
         cover[y0:y1, x0:x1] += v
-        if "V" not in F: continue
+        if not F.get("V"): continue
         d = np.where(v, d, 0); bs = best[y0:y1, x0:x1]; os_ = owner[y0:y1, x0:x1]; mk = d > bs; os_[mk] = k; bs[mk] = d[mk]
     return origin, shape, owner, cover
 

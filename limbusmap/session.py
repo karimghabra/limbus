@@ -95,7 +95,7 @@ def _extent(fields, poses, pad=30):
 def summary_lines(rec, bursts):
     L = []
     for b in bursts:
-        st = "ok" if b.get("ok") else "NOT USED: " + str(b.get("why"))
+        st = ("ok" + (f" (WARNING: {b['warning']})" if b.get("warning") else "")) if b.get("ok") else "NOT USED: " + str(b.get("why"))
         L.append(f"  {b['name']}: {st}; {b.get('vessels') or 0} vessels, field {b.get('field_mm2') or 0:.1f} mm2, processed in {(b.get('processing_s') or b.get('t_s', 0)) / 60:.1f} min, peak {b.get('peak_gb') or 0:.1f} GB per process")
     isl = rec.get("islands", [])
     for k, i in enumerate(isl):
@@ -118,7 +118,7 @@ def run_full(session, out, names=None, video=False, keep=False, log=print):
         try: r = BU.process(d, os.path.join(out, "bursts", n), video=video, keep=keep, log_fn=log)
         except Exception as e: r = dict(name=n, ok=False, why=f"{type(e).__name__}: {e}")
         res.append(r)
-        log(f"  {n}: {'ok' if r.get('ok') else 'NOT USED: ' + str(r.get('why'))} ({r.get('t_s', 0) / 60:.1f} min this run" + (f", {r.get('vessels')} vessels" if r.get("vessels") else "") + ")")
+        log(f"  {n}: {('ok' + (' (WARNING: ' + r['warning'] + ')' if r.get('warning') else '')) if r.get('ok') else 'NOT USED: ' + str(r.get('why'))} ({r.get('t_s', 0) / 60:.1f} min this run" + (f", {r.get('vessels')} vessels" if r.get("vessels") else "") + ")")
     fields = _load_fields(out, [r["name"] for r in res], log)
     rec = make_map(out, fields, log) if fields else dict(islands=[], why="no burst produced a field")
     rec.update(session=os.path.abspath(session), bursts=res, t_s=round(time.time() - t0, 1), mode="full")

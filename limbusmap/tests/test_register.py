@@ -2,6 +2,7 @@
 pixel or two of the truth, a field that overlaps nothing is its own island, and the map outputs are written."""
 import os, sys, math
 import numpy as np, cv2
+import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from limbusmap import register as RG, sessionmap as SM
@@ -58,8 +59,9 @@ def test_joint_registration_and_islands(tmp_path):
     assert cover.max() == 3 and np.isfinite(img_m).mean() > 0.5
 
 
-def test_field_without_fit_does_not_take_vessels_from_its_neighbour():
-    """A burst whose fit failed (or a quick field) has no vessels: in its overlap with a fitted burst the fitted
+@pytest.mark.parametrize("neighbour_vessels", [None, []], ids=["no_fit", "fit_kept_no_vessel"])
+def test_field_without_fit_does_not_take_vessels_from_its_neighbour(neighbour_vessels):
+    """A burst whose fit failed (or a quick field), or whose fit kept no vessel, has no vessels: in its overlap with a fitted burst the fitted
     burst's vessels stay whole, and the map's area is the fitted burst's area only. Oracle: the one vessel is drawn
     560 px long inside the fitted field and nothing else fits it, so the merged network holds all 560 px; a burst
     without a fit owning the deeper half of the overlap would cut it to about 410 px."""
@@ -67,6 +69,7 @@ def test_field_without_fit_does_not_take_vessels_from_its_neighbour():
     img = tissue(); w, h = 600, 400
     offs = {"fitted": (100, 100), "no_fit": (400, 100)}
     fields = [field(img, x, y, w, h, n) for n, (x, y) in offs.items()]
+    if neighbour_vessels is not None: fields[1]["V"] = neighbour_vessels
     xs = np.arange(20.0, 581.0); fields[0]["V"] = [dict(id=0, path=np.column_stack([xs, np.full(len(xs), 200.0)]), r=np.full(len(xs), 3.0), d_um=20.0)]
     poses = {n: np.array([(x + w / 2) * UM, (y + h / 2) * UM, 0.0]) for n, (x, y) in offs.items()}
     Mg = MM.merge(fields, poses, M.RE_UM, log=lambda *a: None)

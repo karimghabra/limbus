@@ -141,16 +141,17 @@ def process(burst_dir, d, video=False, keep=False, upto="stats", log_fn=print):
             why = {"memory": "the fit was stopped at 5.5 GB of memory",
                    "time": f"the fit was stopped after {limit / 60:.0f} min (about 3 min per megapixel is usual)"}.get(rc, f"the fit ended without a result (exit {rc})")
             json.dump(dict(name=name, ok=False, why=why), open(f"{d}/fit.json", "w"), indent=1)
-    fj = J("fit.json")
-    if "stats" in todo and fj.get("ok") and not os.path.exists(f"{d}/stats/vessels.csv"):
+    fj = J("fit.json"); fitted = bool(fj.get("ok") and fj.get("vessels"))
+    if "stats" in todo and fitted and not os.path.exists(f"{d}/stats/vessels.csv"):
         timed("stats", lambda: run("vstats", [d, "--out", f"{d}/stats", "--name", name], log, threads=2, cap_gb=4.0, timeout_s=1800))
     if "video" in todo and mj.get("ok") and not os.path.exists(f"{d}/video.json"):
         timed("video", lambda: run("playback", [d, name], log, threads=2, cap_gb=3.0, timeout_s=1800))
     if not keep and (fj or not mj.get("ok", True)):              # the large intermediates go once the fit is through
         _rm(f"{d}/raw.npy"); _rm(f"{d}/patches")
         if not video or os.path.exists(f"{d}/video.json"): _rm(f"{d}/field/stab8.npy")
-        if os.path.exists(f"{d}/stats/vessels.csv") or not fj.get("ok"): _rm(f"{d}/field/hvp.npy")      # the residual video: GBs; the map needs maps.npz, fit/ and stats/
-    out = dict(name=name, ok=bool(fj.get("ok")), why=fj.get("why") or mj.get("why"), t_s=round(time.time() - t0, 1), steps_s=times,
+        if os.path.exists(f"{d}/stats/vessels.csv") or not fitted: _rm(f"{d}/field/hvp.npy")      # the residual video: GBs; the map needs maps.npz, fit/ and stats/
+    no_stats = "stats" in todo and fitted and not os.path.exists(f"{d}/stats/vessels.csv")
+    out = dict(name=name, ok=bool(fj.get("ok")), why=fj.get("why") or mj.get("why"), warning="no per-vessel statistics (speeds, diameters): the stats step did not finish" if no_stats else None, t_s=round(time.time() - t0, 1), steps_s=times,
                span_s=plan.get("span_s"), fps=plan.get("fps"), vessels=fj.get("vessels"), field_mm2=fj.get("field_mm2"),
                peak_gb=max([fj.get("peak_gb") or 0.0] + list(PEAKS.get(log, {}).values())))
     prev = J("burst.json"); prev_t = prev.get("steps_s", {}) if prev else {}
