@@ -156,7 +156,8 @@ def run_quick(session, out, burst=None, show=False, log=print):
     where = [i for i in rec["islands"] if new in i["bursts"]][0]
     others = [p for p, r in rec["registration"]["pairs"].items() if new in p.split("|") and r["ok"]]
     log(""); log(f"{new}: placed in {time.time() - t0:.0f} s")
-    if len(where["bursts"]) == 1 and len(fields) > 1: log("  it overlaps NO earlier burst: it is an island of its own. Record a field between it and the map (30-50% overlap with both).")
+    if len(fields) == 1: log("  the first burst of the map")
+    elif len(where["bursts"]) == 1: log("  it overlaps NO earlier burst: it is an island of its own. Record a field between it and the map (30-50% overlap with both).")
     else: log(f"  overlaps {len(others)} burst(s): " + ", ".join(p.replace(new, "").strip("|") for p in others))
     for k, i in enumerate(rec["islands"]):
         log(f"  {'map' if k == 0 else f'island {k + 1}'}: {len(i['bursts'])} bursts, {i['area_mm2']:.1f} mm2 seen, {i['gap_mm2']:.2f} mm2 of gaps inside -> {i['dir']}/coverage.png")

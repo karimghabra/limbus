@@ -5,6 +5,7 @@ import numpy as np, cv2
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from limbusmap import register as RG, sessionmap as SM
+from limbusmap import mosaic as M
 from limbusmap.mosaic import UM
 
 
@@ -31,16 +32,21 @@ def test_joint_registration_and_islands(tmp_path):
     offs = {"a": (100, 80), "b": (520, 140), "c": (300, 300), "far": (1650, 600)}       # a-b 46 %, a-c 37 %, b-c 47 % overlap; far overlaps nothing
     big = np.zeros((1100, 2600), np.float32); big[:, :] = img
     big[:, 1450:] = tissue(seed=11)[:, 1450:]                                          # the far field shows other tissue
-    fields = [field(big, x, y, w, h, n) for n, (x, y) in offs.items()]
+    rot = {"b": 2.0, "c": -2.5}                                                        # torsion: b and c are seen rotated about their own centre
+
+    def seen(n, x, y):
+        if n not in rot: return big
+        return cv2.warpAffine(big, cv2.getRotationMatrix2D((x + w / 2, y + h / 2), rot[n], 1.0), big.shape[::-1], flags=cv2.INTER_CUBIC)
+    fields = [field(seen(n, x, y), x, y, w, h, n) for n, (x, y) in offs.items()]
     R = RG.register(fields, log=lambda *a: None)
     isl = {tuple(sorted(i["fields"])) for i in R["islands"]}
     assert ("a", "b", "c") in isl and ("far",) in isl, isl
     # relative positions of the axis points against the truth (the map is flat here: globe curvature over 2 mm is under 1 um)
     P = R["poses"]
-    for n in ("b", "c"):
-        est = (P[n][:2] - P["a"][:2]) / UM; true = np.subtract(offs[n], offs["a"])
-        assert np.linalg.norm(est - true) < 2.0, (n, est, true)
-        assert abs(math.degrees(P[n][2] - P["a"][2])) < 0.3
+    for n in ("b", "c"):                                                               # in field a's own frame
+        est = M.rot(P["a"][2]) @ (P[n][:2] - P["a"][:2]) / UM; true = np.subtract(offs[n], offs["a"])
+        assert np.linalg.norm(est - true) < 1.5, (n, est, true)
+        assert abs(math.degrees(P[n][2] - P["a"][2]) + rot[n]) < 0.2, (n, P[n], P["a"])      # an image turned by +t (cv2, counter-clockwise on screen) has pose angle -t
     # the coverage and mosaic of the island
     fl = [F for F in fields if F["name"] in ("a", "b", "c")]; poses = {F["name"]: P[F["name"]] for F in fl}
     from limbusmap.session import _extent

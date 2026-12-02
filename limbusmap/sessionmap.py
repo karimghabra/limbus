@@ -15,7 +15,7 @@ A merged vessel takes its diameter and speed from the per-burst statistics (vsta
 length-weighted, speed over the pieces with a reportable speed. Length and tortuosity are measured again on the
 merged path (vgeom, the statistics' settings). Port of the virtual-exam map statistics (map_stats.py) without the
 comparison against a synthetic truth."""
-import os, json, csv, math
+import os, json, csv, math, functools
 import numpy as np, cv2
 from . import mosaic as M, mapmerge as MM, vgeom as G
 from .mosaic import UM
@@ -147,10 +147,17 @@ def mosaic(fields, poses, origin, shape, Re=M.RE_UM, feather=48.0):
     return out, cover
 
 
-def speed_colour(v, vmax):
-    """BGR colour of a speed (turbo-like ramp from matplotlib's 'plasma': slow = dark violet, fast = yellow)"""
+@functools.lru_cache(maxsize=1)
+def speed_cmap():
+    """matplotlib's 'plasma' without its darkest eighth (slow vessels stay visible on the dark parts of the mosaic)"""
     import matplotlib
-    c = matplotlib.colormaps["plasma"](float(np.clip(v / max(vmax, 1e-9), 0, 1)) * 0.92 + 0.04)
+    from matplotlib.colors import ListedColormap
+    return ListedColormap(matplotlib.colormaps["plasma"](np.linspace(0.14, 0.97, 256)), name="speed")
+
+
+def speed_colour(v, vmax):
+    """BGR colour of a speed: slow = violet, fast = yellow"""
+    c = speed_cmap()(float(np.clip(v / max(vmax, 1e-9), 0, 1)))
     return (int(255 * c[2]), int(255 * c[1]), int(255 * c[0]))
 
 
@@ -166,7 +173,7 @@ def draw_network(img8, B, vmax, scale=1.0):
     for v, r in order:
         w = max(1, int(round(width_px(r["d_um"]) * max(scale, 0.5))))
         col = speed_colour(r["speed_um_s"], vmax) if np.isfinite(r["speed_um_s"]) else (150, 150, 150)
-        cv2.polylines(out, [pts(v["P"])], False, (20, 20, 20), w + 2, cv2.LINE_AA, 4)
+        if w > 1: cv2.polylines(out, [pts(v["P"])], False, (20, 20, 20), w + 2, cv2.LINE_AA, 4)
         cv2.polylines(out, [pts(v["P"])], False, col, w, cv2.LINE_AA, 4)
     rr = max(3, int(round(5 * max(scale, 0.6))))
     for n in Mg["nodes"]:
@@ -298,7 +305,7 @@ def dashboard(B, net, path, title, cover_img=None):
     if grey: ax.add_collection(LineCollection(grey, colors="#a8a8a8", linewidths=0.8))
     fs = [(v, r) for v, r in zip(Mg["vessels"], rows) if np.isfinite(r["speed_um_s"])]
     if fs:
-        lc = LineCollection([v["P"][::3] for v, _ in fs], cmap=matplotlib.colormaps["plasma"], linewidths=[float(np.clip(0.04 * r["d_um"], 0.7, 4.0)) for _, r in fs])
+        lc = LineCollection([v["P"][::3] for v, _ in fs], cmap=speed_cmap(), linewidths=[float(np.clip(0.04 * r["d_um"], 0.7, 4.0)) for _, r in fs])
         lc.set_array(np.array([r["speed_um_s"] for _, r in fs])); lc.set_clim(0, vmax); ax.add_collection(lc)
         cb = fig.colorbar(lc, cax=fig.add_axes([0.962, fy(1.45 + 0.8 * mh), 0.005, 0.6 * mh / FH])); cb.ax.tick_params(labelsize=6.5); cb.ax.set_title("µm/s", fontsize=7)
     y0, hh, ww = fy(FH - 0.75), 2.2 / FH, 0.15; xs = [0.04 + 0.192 * i for i in range(5)]
