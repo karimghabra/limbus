@@ -77,3 +77,26 @@ def test_field_without_fit_does_not_take_vessels_from_its_neighbour(neighbour_ve
     fitted_area = fields[0]["valid"].sum() * (UM / 1000) ** 2
     assert abs(Mg["info"]["area_mm2"] - fitted_area) / fitted_area < 0.02, (Mg["info"]["area_mm2"], fitted_area)
     assert Mg["cover"].max() == 2
+
+
+def test_stabilised_fields_with_gaps_and_trunks_are_joined():
+    """Two full fields as the stabilisation leaves them: gaps inside the valid area (patches that could not be placed)
+    and fitted vessels of 30 um and more over about half the field. Cut from one image 500 px apart along the long
+    side (a 300 px, 37 % overlap), so the pair overlaps and B's axis point lies (500, 0) px from A's. Gaps near the
+    blocks and a field full of trunks used to leave one or two blocks to match, against a share counted on every grid
+    point, so the pair was taken for two islands."""
+    img = tissue(); w, h = 800, 480
+    offs = {"a": (300, 200), "b": (800, 200)}
+    fields = []
+    for n, (x, y) in offs.items():
+        F = field(img, x, y, w, h, n); v = F["valid"].copy()
+        for cx, cy in ((580, 200), (690, 260), (300, 240)) if n == "a" else ((60, 180), (170, 300), (500, 240)):      # gaps of 1300 px (a stabilised synthetic burst: 160-4200 px)
+            cv2.circle(v, (cx, cy), 20, 0, -1)
+        F["valid"] = v; F["od"] = np.where(v, F["od"], 0).astype(np.float32)
+        F["V"] = [dict(id=i, path=np.column_stack([np.arange(0.0, w), np.full(w, float(yy))]), r=np.full(w, 6.0), d_um=40.0) for i, yy in enumerate(range(10, h, 40))]
+        fields.append(RG.prepare(F))
+    assert all(F["thin_ok"][F["valid"]].mean() < 0.6 for F in fields)                  # most of each field lies on a wide vessel
+    R = RG.register(fields, log=lambda *a: None)
+    assert [sorted(i["fields"]) for i in R["islands"]] == [["a", "b"]], R["pairs"]
+    P = R["poses"]; est = M.rot(P["a"][2]) @ (P["b"][:2] - P["a"][:2]) / UM
+    assert np.linalg.norm(est - np.subtract(offs["b"], offs["a"])) < 1.5, est

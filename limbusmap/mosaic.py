@@ -79,21 +79,23 @@ def render_to_map(F, img, pose, origin, shape, scale=1.0, z=0.0, Re=RE_UM, inter
 def tie_blocks(A, B, pa, pb, grid=56, half=28, search=30, min_cc=0.45, Re=RE_UM, min_texture=None, thin=True):
     """Blocks of field A matched in field B. B's structure is resampled into A's canvas with the current poses (for
     structures at the surface); each block of A (2 half + 1 px) is then searched within +-search px. Returns arrays:
-    pa (n, 2) canvas points of A, pb (n, 2) the matching canvas points of B, cc (n,), d (n, 2) the shift found."""
+    pa (n, 2) canvas points of A, pb (n, 2) the matching canvas points of B, cc (n,), d (n, 2) the shift found, and
+    tried: how many blocks were searched (the share that matched tells a true placement from a chance one)."""
     h, w = A["shape"]; jj, ii = np.meshgrid(np.arange(w, dtype=np.float64), np.arange(h, dtype=np.float64))
     pA = np.stack([jj, ii], -1); toB = map_to_canvas(B, canvas_to_map(A, pA, pa, 0.0, Re), pb, 0.0, Re).astype(np.float32)
     bandA, bandB = (A["band_thin"], B["band_thin"]) if thin else (A["band"], B["band"])
     bInA = cv2.remap(bandB, toB[..., 0], toB[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
     mInA = cv2.remap(B["valid"].astype(np.float32), toB[..., 0], toB[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0) > 0.99
     both = cv2.erode((mInA & A["valid"]).astype(np.uint8), np.ones((2 * half + 1, 2 * half + 1), np.uint8)) > 0
-    inner = cv2.erode(mInA.astype(np.uint8), np.ones((2 * (half + search) + 1,) * 2, np.uint8)) > 0
+    inner = cv2.erode(mInA.astype(np.uint8), np.ones((2 * search + 1,) * 2, np.uint8)) > 0       # every place searched lies on B (a gap in B near the block does not void it)
     tex = np.sqrt(np.maximum(cv2.blur(bandA ** 2, (2 * half + 1, 2 * half + 1)), 0))
     thr = float(np.percentile(tex[A["valid"]], 25)) if min_texture is None else min_texture
     share = cv2.blur(A["thin_ok"].astype(np.float32), (2 * half + 1, 2 * half + 1)) if thin else None       # blocks mostly on a wide vessel are not used
-    out = dict(pa=[], pb=[], cc=[], d=[], sharp=[])
+    out = dict(pa=[], pb=[], cc=[], d=[], sharp=[]); tried = 0
     for y in range(half + search, h - half - search, grid):
         for x in range(half + search, w - half - search, grid):
             if not (both[y, x] and inner[y, x]) or tex[y, x] < thr or (thin and share[y, x] < 0.6): continue
+            tried += 1
             t = bandA[y - half:y + half + 1, x - half:x + half + 1]
             win = bInA[y - half - search:y + half + search + 1, x - half - search:x + half + search + 1]
             r = cv2.matchTemplate(win, t, cv2.TM_CCOEFF_NORMED); _, mx, _, loc = cv2.minMaxLoc(r)
@@ -107,7 +109,7 @@ def tie_blocks(A, B, pa, pb, grid=56, half=28, search=30, min_cc=0.45, Re=RE_UM,
             q = np.array([x, y], float) + d                                # where the block's structure lies in B-in-A
             pbq = map_to_canvas(B, canvas_to_map(A, q[None], pa, 0.0, Re), pb, 0.0, Re)[0]
             out["pa"].append((x, y)); out["pb"].append(pbq); out["cc"].append(mx); out["d"].append(d); out["sharp"].append(mx - second)
-    return {k: np.array(v, float).reshape(-1, 2) if k in ("pa", "pb", "d") else np.array(v, float) for k, v in out.items()}
+    return {k: np.array(v, float).reshape(-1, 2) if k in ("pa", "pb", "d") else np.array(v, float) for k, v in out.items()} | dict(tried=tried)
 
 
 # ------------------------------------------------------------------------------------------ the joint solve

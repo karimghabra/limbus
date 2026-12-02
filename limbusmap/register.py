@@ -117,24 +117,9 @@ def overlap_px(A, B, pa, pb, Re=RE_UM):
     return int((ok & A["valid"][::8, ::8][:ok.shape[0], :ok.shape[1]]).sum() * 64)
 
 
-def _tries(A, B, pa, pb, Re, grid, half, search):
-    """how many blocks tie_blocks would try (to read the share that matched)"""
-    h, w = A["shape"]; n = 0
-    jj, ii = np.meshgrid(np.arange(half + search, w - half - search, grid), np.arange(half + search, h - half - search, grid))
-    p = np.stack([jj.ravel(), ii.ravel()], -1).astype(float)
-    if not len(p): return 0
-    q = M.map_to_canvas(B, M.canvas_to_map(A, p, pa, 0.0, Re), pb, 0.0, Re); hb, wb = B["shape"]
-    ins = (q[:, 0] >= half + search) & (q[:, 0] < wb - half - search) & (q[:, 1] >= half + search) & (q[:, 1] < hb - half - search)
-    okA = A["valid"][p[:, 1].astype(int), p[:, 0].astype(int)]
-    okB = np.zeros(len(q), bool); okB[ins] = B["valid"][q[ins, 1].astype(int), q[ins, 0].astype(int)]
-    return int((okA & okB).sum())
-
-
-def pair_ties(A, B, pa, pb, Re=RE_UM, fine=False):
+def pair_ties(A, B, pa, pb, Re=RE_UM, fine=False, thin=True):
     kw = dict(grid=40, half=24, search=16) if fine else dict(grid=56, half=28, search=34)
-    t = M.tie_blocks(A, B, pa, pb, Re=Re, **kw)
-    t["tried"] = _tries(A, B, pa, pb, Re, **kw)
-    return t
+    return M.tie_blocks(A, B, pa, pb, Re=Re, thin=thin, **kw)
 
 
 # ------------------------------------------------------------------------------------------------- the session
@@ -155,7 +140,9 @@ def register(fields, Re=RE_UM, log=print, cache=None):
         pose, c = coarse_pair(FF[a], FF[b]); z = np.zeros(3)
         rec = dict(coarse=c, rel=pose, ok=False, ties=0)
         if c["overlap_share"] >= MIN_OVERLAP_SHARE and c["cc"] > 0.1:
-            t = pair_ties(FF[a], FF[b], z, pose, Re); rec.update(ties=int(len(t["cc"])), tried=int(t["tried"]))
+            # whether the pair overlaps is read on all the structure; the wide vessels are left out only in the solve
+            # (thin band: one depth for every pair), where in a field full of trunks they would leave too few blocks
+            t = pair_ties(FF[a], FF[b], z, pose, Re, thin=False); rec.update(ties=int(len(t["cc"])), tried=int(t["tried"]))
             rec["ok"] = bool(len(t["cc"]) >= MIN_TIES and len(t["cc"]) >= MIN_TIE_SHARE * max(t["tried"], 1))
             if rec["ok"]: rec["t"] = t
         pairs[(a, b)] = rec
@@ -214,6 +201,7 @@ def solve_island(fields, pairs, Re, log=print):
         for a, b in itertools.combinations(names, 2):
             if overlap_px(FF[a], FF[b], poses[a], poses[b], Re) < 20000: continue
             t = pair_ties(FF[a], FF[b], poses[a], poses[b], Re, fine=rnd == 1)
+            if len(t["cc"]) < 6: t = pair_ties(FF[a], FF[b], poses[a], poses[b], Re, fine=rnd == 1, thin=False)   # an overlap all trunks: all the structure, rather than no ties
             if len(t["cc"]) >= 6: tr[(a, b)] = t
         if not tr: break
         ties = tr; poses, res = M.solve_poses(fields, ties, poses, root, Re, prior=start)
