@@ -137,7 +137,7 @@ def run_quick(session, out, burst=None, show=False, log=print):
     if not dirs_new: raise SystemExit(f"{burst} is not a burst folder of {session}")
     new = short(dirs_new[0]); os.makedirs(os.path.join(out, "quick"), exist_ok=True)
     # every burst of the session that has neither a full nor a quick field yet gets a quick one (the new one first)
-    todo = [dirs_new[0]] + [d for d in dirs if d != dirs_new[0]]
+    todo = [dirs_new[0]] + [d for d in dirs if d != dirs_new[0]]; why = {}
     for d in todo:
         n = short(d); q = os.path.join(out, "quick", n + ".npz"); bd = os.path.join(out, "bursts", n)
         if os.path.exists(q) or os.path.exists(os.path.join(bd, "field", "maps.npz")): continue
@@ -145,23 +145,31 @@ def run_quick(session, out, burst=None, show=False, log=print):
         if not os.path.exists(os.path.join(bd, "scan.npz")): BU.run("scan", [d, os.path.join(bd, "scan.npz")], lg, threads=2, cap_gb=2.0, timeout_s=900)
         if not os.path.exists(os.path.join(bd, "plan.json")) and os.path.exists(os.path.join(bd, "scan.npz")): BU.run("plan", [os.path.join(bd, "scan.npz"), os.path.join(bd, "plan.json")], lg, threads=1, cap_gb=1.0, timeout_s=120)
         plan = json.load(open(os.path.join(bd, "plan.json"))) if os.path.exists(os.path.join(bd, "plan.json")) else dict(ok=False, why="the frames could not be read")
-        if not plan.get("ok"): log(f"  {n}: NOT USABLE: {plan.get('why')}" + (" - record this field again" if n == new else "")); continue
+        if not plan.get("ok"):
+            why[n] = str(plan.get("why")); log(f"  {n}: NOT USABLE: {plan.get('why')}" + (" - record this field again" if n == new else "")); continue
         info = QK.quick_field(d, os.path.join(bd, "scan.npz"), plan, q)
+        if not info.get("ok"): why[n] = str(info.get("why"))
         log(f"  {n}: {'quick mean of ' + str(info.get('frames')) + ' frames' if info.get('ok') else 'NOT USABLE: ' + str(info.get('why'))}, "
             f"{100 * plan.get('sharp_share', 0):.0f}% of {plan.get('span_s', 0):.1f} s in focus ({time.time() - t:.0f} s)")
     fields = _load_fields(out, [short(d) for d in dirs], log)
+    qj = os.path.join(out, "quick", "quick.json")
     if not any(F["name"] == new for F in fields):
-        log(f"{new} could not be placed (no usable frames)"); return dict(ok=False)
+        log(f"{new} could not be placed (no usable frames)")
+        json.dump(dict(ok=False, newest=new, why=why.get(new, "no usable frames"), status="unusable", message=f"{new}: not usable ({why.get(new, 'no usable frames')}): record this field again",
+                       t_s=round(time.time() - t0, 1), mode="quick"), open(qj, "w"), indent=1)
+        return dict(ok=False)
     rec = make_map(out, fields, log, newest=new, quick=True)
     where = [i for i in rec["islands"] if new in i["bursts"]][0]
     others = [p for p, r in rec["registration"]["pairs"].items() if new in p.split("|") and r["ok"]]
-    log(""); log(f"{new}: placed in {time.time() - t0:.0f} s")
-    if len(fields) == 1: log("  the first burst of the map")
-    elif len(where["bursts"]) == 1: log("  it overlaps NO earlier burst: it is an island of its own. Record a field between it and the map (30-50% overlap with both).")
-    else: log(f"  overlaps {len(others)} burst(s): " + ", ".join(p.replace(new, "").strip("|") for p in others))
+    overlaps = [p.replace(new, "").strip("|") for p in others]
+    if len(fields) == 1: status, msg = "first", "the first burst of the map"
+    elif len(where["bursts"]) == 1: status, msg = "island", "it overlaps NO earlier burst: it is an island of its own. Record a field between it and the map (30-50% overlap with both)."
+    else: status, msg = "placed", f"overlaps {len(others)} burst(s): " + ", ".join(overlaps)
+    log(""); log(f"{new}: placed in {time.time() - t0:.0f} s"); log("  " + msg)
     for k, i in enumerate(rec["islands"]):
         log(f"  {'map' if k == 0 else f'island {k + 1}'}: {len(i['bursts'])} bursts, {i['area_mm2']:.1f} mm2 seen, {i['gap_mm2']:.2f} mm2 of gaps inside -> {i['dir']}/coverage.png")
-    json.dump(dict(rec, newest=new, t_s=round(time.time() - t0, 1), mode="quick"), open(os.path.join(out, "quick", "quick.json"), "w"), indent=1, default=float)
+    json.dump(dict(rec, ok=True, newest=new, status=status, message=f"{new}: {msg}", overlaps=overlaps, island_dir=where["dir"], not_usable=why,
+                   t_s=round(time.time() - t0, 1), mode="quick"), open(qj, "w"), indent=1, default=float)
     if show: _open(os.path.join(where["dir"], "coverage.png"))
     return rec
 

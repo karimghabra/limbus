@@ -49,9 +49,12 @@ def run(mod, args, log, threads=2, cores=None, cap_gb=3.0, timeout_s=3600, extra
     with open(log, "a") as f:
         f.write("$ " + " ".join(cmd) + "\n"); f.flush(); t0 = time.time()
         pr = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, env=env, cwd=ROOT)
-        peak = 0.0
+        peak = 0.0; last = time.time()
         while pr.poll() is None:
             time.sleep(1.0); g = tree_rss_gb(pr.pid); peak = max(peak, g)
+            now = time.time()
+            if now - last > 10.0: t0 += now - last - 1.0          # the run was suspended (the recorder pauses it while it captures): not the step's time
+            last = now
             why = "memory" if g > cap_gb else "time" if time.time() - t0 > timeout_s else None
             if why:
                 pr.kill(); pr.wait(); f.write(f"STOPPED: {why} (cap {cap_gb} GB, {timeout_s} s)\n"); return why
