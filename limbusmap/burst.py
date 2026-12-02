@@ -156,5 +156,6 @@ def process(burst_dir, d, video=False, keep=False, upto="stats", log_fn=print):
     prev = J("burst.json"); prev_t = prev.get("steps_s", {}) if prev else {}
     out["steps_s"] = dict(prev_t, **times); out["step_peak_gb"] = dict(prev.get("step_peak_gb", {}) if prev else {}, **PEAKS.get(log, {}))
     out["peak_gb"] = max([out["peak_gb"]] + list(out["step_peak_gb"].values()))
+    out["processing_s"] = round(sum(out["steps_s"].values()), 1)              # every step, over all the runs that made this burst
     json.dump(out, open(f"{d}/burst.json", "w"), indent=1, default=float)
     return out
