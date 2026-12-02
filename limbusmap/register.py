@@ -7,7 +7,8 @@ burst was aimed, so the placement starts from the images alone:
     pairs     every pair of bursts is searched over every shift and a few rotations (masked correlation of the
               vessel-scale structure at quarter scale, all shifts at once by FFT); the best placement is checked at
               full resolution by matching blocks of one in the other (mosaic.tie_blocks): a pair counts as overlapping
-              when enough blocks agree
+              when enough blocks agree (accept_ties: a small overlap with few textured blocks, when nearly all of
+              them agree on one shift)
     islands   bursts linked by overlapping pairs form an island; a burst that overlaps nothing is an island of its own
               (reported: it needs a neighbour recorded to join the map)
     start     in each island, the burst with the most links is the root; the others start from the pair placements
@@ -31,6 +32,9 @@ ANGLES = np.arange(-4.0, 4.01, 1.0)          # image rotation between two bursts
 MIN_OVERLAP_SHARE = 0.08                     # a pair is tried at full resolution when the coarse placement overlaps this share of the smaller field
 MIN_TIES = 8                                 # a pair overlaps when this many blocks agree at full resolution ...
 MIN_TIE_SHARE = 0.25                         # ... and they are this share of the blocks tried (a wrong placement matches a few by chance)
+MIN_TIES_FEW = 4                             # a small overlap holds fewer blocks: it overlaps when this many agree on one shift ...
+FEW_SHARE = 0.75                             # ... and they are nearly all the blocks tried
+AGREE_PX = 3.0                               # blocks agree on one shift when theirs lie this close to their median (chance peaks scatter over +-search)
 
 
 # ------------------------------------------------------------------------------------------------- fields
@@ -123,6 +127,19 @@ def pair_ties(A, B, pa, pb, Re=RE_UM, fine=False, thin=True):
 
 
 # ------------------------------------------------------------------------------------------------- the session
+def accept_ties(t):
+    """whether the blocks matched for a pair (pair_ties) show an overlap, and why not: enough blocks matched, or, when
+    the overlap holds only a few textured blocks, nearly all of them matched at one shift"""
+    n, tried = len(t["cc"]), max(int(t["tried"]), 1)
+    if n >= MIN_TIES and n >= MIN_TIE_SHARE * tried: return True, ""
+    agree = int((np.linalg.norm(t["d"] - np.median(t["d"], 0), axis=1) <= AGREE_PX).sum()) if n else 0
+    if agree >= MIN_TIES_FEW and agree >= FEW_SHARE * tried: return True, ""
+    if not t["tried"]: return False, "no textured block lies in the overlap"
+    if n < MIN_TIE_SHARE * tried: return False, f"under {100 * MIN_TIE_SHARE:.0f}% of the blocks tried match"
+    if tried < MIN_TIES: return False, f"{agree} of {tried} blocks agree on one shift (need {MIN_TIES_FEW} and {100 * FEW_SHARE:.0f}%)"
+    return False, f"under {MIN_TIES} blocks match"
+
+
 def _key(A, B):
     return f"{A['name']}|{B['name']}|{A['kind']}|{B['kind']}|{A['shape'][0]}x{A['shape'][1]}|{B['shape'][0]}x{B['shape'][1]}"
 
@@ -139,16 +156,19 @@ def register(fields, Re=RE_UM, log=print, cache=None):
             log(f"  pair {a} | {b}: {'overlap' if rec['ok'] else 'no overlap'} ({rec['ties']} blocks; from the earlier search)"); continue
         pose, c = coarse_pair(FF[a], FF[b]); z = np.zeros(3)
         rec = dict(coarse=c, rel=pose, ok=False, ties=0)
-        if c["overlap_share"] >= MIN_OVERLAP_SHARE and c["cc"] > 0.1:
+        if not (c["overlap_share"] >= MIN_OVERLAP_SHARE and c["cc"] > 0.1):
+            rec["why"] = f"coarse placement overlaps under {100 * MIN_OVERLAP_SHARE:.0f}%" if c["overlap_share"] < MIN_OVERLAP_SHARE else "no coarse match"
+        else:
             # whether the pair overlaps is read on all the structure; the wide vessels are left out only in the solve
             # (thin band: one depth for every pair), where in a field full of trunks they would leave too few blocks
             t = pair_ties(FF[a], FF[b], z, pose, Re, thin=False); rec.update(ties=int(len(t["cc"])), tried=int(t["tried"]))
-            rec["ok"] = bool(len(t["cc"]) >= MIN_TIES and len(t["cc"]) >= MIN_TIE_SHARE * max(t["tried"], 1))
+            ok, why = accept_ties(t); rec["ok"] = bool(ok)
+            if why: rec["why"] = why
             if rec["ok"]: rec["t"] = t
         pairs[(a, b)] = rec
         if cache is not None: cache[k] = {kk: (vv.tolist() if isinstance(vv, np.ndarray) else vv) for kk, vv in rec.items() if kk != "t"}
         log(f"  pair {a} | {b}: coarse cc {c['cc']:.2f} (margin {c['margin']:.2f}), overlap {100 * c['overlap_share']:.0f}%, "
-            f"{rec['ties']}/{rec.get('tried', 0)} blocks agree -> {'overlap' if rec['ok'] else 'no overlap'}")
+            f"{rec['ties']}/{rec.get('tried', 0)} blocks agree -> {'overlap' if rec['ok'] else 'no overlap'}" + (f" ({rec['why']})" if rec.get("why") else ""))
     # islands: connected components of the accepted pairs
     parent = {n: n for n in names}
     def find(x):
@@ -203,7 +223,7 @@ def solve_island(fields, pairs, Re, log=print):
             t = pair_ties(FF[a], FF[b], poses[a], poses[b], Re, fine=rnd == 1)
             if len(t["cc"]) < 6: t = pair_ties(FF[a], FF[b], poses[a], poses[b], Re, fine=rnd == 1, thin=False)   # an overlap all trunks: all the structure, rather than no ties
             if len(t["cc"]) >= 6: tr[(a, b)] = t
-        if not tr: break
+        if not tr: continue                                                # a small overlap: the finer blocks of the next round may find enough
         ties = tr; poses, res = M.solve_poses(fields, ties, poses, root, Re, prior=start)
         rr = np.concatenate([np.linalg.norm(r, axis=1) for r in res.values()])
         log(f"  island of {len(names)}: round {rnd}: {len(ties)} pairs, {len(rr)} blocks, median residual {np.median(rr):.2f} px, p90 {np.percentile(rr, 90):.2f} px")

@@ -100,3 +100,17 @@ def test_stabilised_fields_with_gaps_and_trunks_are_joined():
     assert [sorted(i["fields"]) for i in R["islands"]] == [["a", "b"]], R["pairs"]
     P = R["poses"]; est = M.rot(P["a"][2]) @ (P["b"][:2] - P["a"][:2]) / UM
     assert np.linalg.norm(est - np.subtract(offs["b"], offs["a"])) < 1.5, est
+
+
+def test_small_fields_with_few_blocks_in_their_overlap_are_joined():
+    """Two small fields (560 x 360 px) cut from one image 360 px apart: a 200 px, 36 % overlap that holds only five
+    textured blocks at the pair check's grid. All five match at one shift, and B's axis point lies (360, 0) px from
+    A's. A fixed count of eight agreeing blocks took the pair for two islands however well its blocks agreed."""
+    img = tissue(); w, h = 560, 360
+    offs = {"a": (300, 200), "b": (660, 200)}
+    fields = [field(img, x, y, w, h, n) for n, (x, y) in offs.items()]
+    R = RG.register(fields, log=lambda *a: None)
+    assert [sorted(i["fields"]) for i in R["islands"]] == [["a", "b"]], R["pairs"]
+    assert R["islands"][0]["ties"] > 0                                                 # the poses are solved on blocks, not left at the coarse placement
+    P = R["poses"]; est = M.rot(P["a"][2]) @ (P["b"][:2] - P["a"][:2]) / UM
+    assert np.linalg.norm(est - np.subtract(offs["b"], offs["a"])) < 1.5, est
