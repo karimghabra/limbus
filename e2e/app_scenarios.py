@@ -112,9 +112,14 @@ def note(text):
     print(f"        {text}", flush=True)
 
 
+ALWAYS = ("environment", "connect the replay camera", "closing")
+
+
 def step(name):
     def deco(fn):
         def run(*a, **kw):
+            if ARGS.only and name not in ALWAYS + (ARGS.only,):
+                return None
             current["step"] = name
             print(f"\n[{time.strftime('%H:%M:%S')}] {name}", flush=True)
             t0 = time.time()
@@ -962,28 +967,25 @@ def main():
          f"({time.time() - t0:.0f}s)")
 
     environment()
-    info = {} if ARGS.only else analysis_packages() or {}
-    if not ARGS.only:
-        no_console()
+    info = analysis_packages() or {}
+    no_console()
     win = cr.MainWindow()
     win.resize(1500, 950)
     win.show()
     pump(1.0)
     check(win.output_dir == RECORDINGS, "the app records into the chosen folder", win.output_dir)
     if connect():
-        if not ARGS.only:
-            focus_overlay()
-            videos()
-            got = bursts()
-            if got:
-                panel, ks = got
-                review(panel)
-                stabilize(panel, ks)
-                find_vessels(panel)
-            live_view(info.get("cuda", False))
+        focus_overlay()
+        videos()
+        got = bursts()
+        if got:
+            panel, ks = got
+            review(panel)
+            stabilize(panel, ks)
+            find_vessels(panel)
+        live_view(info.get("cuda", False))
         session_map()
-    if not ARGS.only:
-        real_camera()
+    real_camera()
     closing()
 
     failed = [r for r in results if r["status"] == "FAIL"]
