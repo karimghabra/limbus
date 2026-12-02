@@ -148,6 +148,46 @@ If the disk can't keep up, frames are dropped rather than silently
 delaying the burst, and the count is reported both on screen and in
 `manifest.json`.
 
+## Patient sessions and the Map tab
+
+To map a patient's vessels from several fixations, start a **Patient
+session** on the Camera tab (**New…**, named with a patient code): the
+bursts go into a folder of their own inside the recordings folder until you
+press **End** (**Continue…** picks an earlier session's folder). With no
+session set, captures go to the recordings folder as before.
+
+With **Quick map after each burst** (on by default), every burst of the
+session is placed on the map so far as soon as it is saved (`python -m
+limbusmap SESSION --quick BURST`, a minute or two). It runs in a process of
+its own at the lowest priority and is paused while the camera captures, so
+recording is never slowed down. The Camera tab then says in words whether the
+burst overlaps the earlier ones, is an island of its own (record a field
+between it and the map before the patient leaves), or could not be used and
+why, and shows the coverage so far; the Map tab shows the coverage map and
+the rough mosaic with the new burst outlined in red.
+
+The **Map** tab works on the current session, or on any folder of bursts
+(**Choose session folder…**). Its **Build** panel runs the full map
+(`python -m limbusmap SESSION`, about 16 min per 20 s burst; tick *with each
+burst's annotated playback* on the first build to get the playbacks), with
+its log, progress and **Cancel**; a cancelled build continues where it
+stopped next time. The output goes to `SESSION/limbusmap/`, and **map.html**,
+**Dashboard** and **Output folder** open it outside the app. The viewer
+shows the map at full resolution: wheel to zoom, drag to pan, double-click to
+fit, with the network and the coverage as layers. Click a vessel (or pick it
+in the sortable **Vessels** table, which follows the map and vice versa) to
+see its length, diameter and class, red-cell speed, flow direction,
+tortuosity, provisional flags and its stretches along it. **Statistics** shows
+the numbers of the whole map or of one burst, with the distributions of speed,
+diameter, tortuosity and flow direction; **Bursts** lists each burst with why
+it was not used, if it was not, and plays its playback in the app or in the
+system player.
+
+The map needs the analysis packages: the installed app brings them; in a
+checkout, `venv\Scripts\python -m pip install -r requirements-limbusmap.txt`
+(the Map tab shows the exact command when they are missing). Details of the
+map itself: [`limbusmap/README.md`](limbusmap/README.md).
+
 ## Review tab
 
 Every capture can be played back without leaving the app. The **Review**
@@ -299,7 +339,8 @@ red-cell speed and direction), the bursts are registered jointly, and the
 networks are merged. It writes a zoomable `map.html`, the map image, per-vessel
 tables, a coverage map and a statistics page. Between recordings,
 `python -m limbusmap SESSION_DIR --quick --show` places the newest burst on
-the map so far in a minute or two. Install with
+the map so far in a minute or two. The recorder runs both from its Map tab
+(see [Patient sessions and the Map tab](#patient-sessions-and-the-map-tab)). Install with
 `pip install -r requirements-limbusmap.txt`; how to record a session for a map
 is printed by `python -m limbusmap --protocol`. Details:
 [`limbusmap/README.md`](limbusmap/README.md).
@@ -309,6 +350,7 @@ is printed by `python -m limbusmap --protocol`. Details:
 | Path | Contents |
 |---|---|
 | `camera_recorder.py`, `run.bat`, `run.sh` | the recorder app and its launchers |
+| `maptab.py` | the recorder's patient sessions and Map tab (runs and shows limbusmap) |
 | `analysis/stabilize/` | offline stabilization package, with `METHODS.md` |
 | `analysis/segmentation/` | the vessel overlay's segmenters (`plugins/`), their runner and the overlay format |
 | `analysis/limbusflow/` | red-cell velocimetry used by vesselmap's flow step |
@@ -319,7 +361,7 @@ is printed by `python -m limbusmap --protocol`. Details:
 | `analysis/tests/` | synthetic ground-truth and smoke tests |
 | `notebooks/` | the analysis notebooks, with their own README (`notebooks/README.md`) |
 | `benchmarks/` | camera, encoder and disk benchmarks, and GUI tests of the app |
-| `tests/` | tests of the recorder that need no camera: the focus overlay's sharpness measure, and that recording with it on is bit-exact (`python -m pytest tests`) |
+| `tests/` | tests of the recorder that need no camera: the focus overlay's sharpness measure, that recording with it on is bit-exact, and the patient session and Map tab (`python -m pytest tests`) |
 | `tools/` | building and fetching the reference-data release |
 | `installer/`, `assets/` | the Windows installer (`installer/README.md`) and the app icon |
 | `e2e/` | end-to-end tests of the installed app (`app_scenarios.py`, also the Self-Test) and of the installer (`run_e2e.py`) |

@@ -140,7 +140,8 @@ def environment_problem(python, installed, flags=()):
     env = dict(os.environ, PYTHONPATH=APP_DIR, PYTHONIOENCODING="utf-8")
     try:
         out = subprocess.run([python, *flags, "-c", PROBE, *MAP_MODULES], cwd=APP_DIR, env=env,
-                             capture_output=True, text=True, timeout=180, creationflags=NO_WINDOW)
+                             capture_output=True, text=True, timeout=180,
+                             creationflags=NO_WINDOW | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0))
         line = (out.stdout.strip().splitlines() or [""])[-1]
     except (OSError, subprocess.SubprocessError) as exc:
         line = f"MISSING (could not start {python}: {exc})"
@@ -548,8 +549,8 @@ class AlongChart(QtWidgets.QWidget):
         x = left + np.concatenate([[0], np.cumsum(L)]) / L.sum() * (right - left)
         sp = np.array([r[1] for r in self.rows], float)
         d = np.array([r[2] for r in self.rows], float)
-        smax = np.nanmax(sp) if np.isfinite(sp).any() else 1.0
-        dmax = np.nanmax(d) if np.isfinite(d).any() else 1.0
+        smax = np.nanmax(sp) if np.isfinite(sp).any() else NAN
+        dmax = np.nanmax(d) if np.isfinite(d).any() else NAN
         for i, r in enumerate(self.rows):
             if math.isfinite(sp[i]):
                 y = bottom - sp[i] / smax * (bottom - top)
@@ -836,8 +837,6 @@ class TableModel(QtGui.QStandardItemModel):
 
 
 class MapTab(QtWidgets.QWidget):
-    env_ready = QtCore.pyqtSignal(object)
-
     def __init__(self, main, installed=False, child_flags=(), parent=None):
         super().__init__(parent)
         self.main = main
@@ -852,8 +851,12 @@ class MapTab(QtWidgets.QWidget):
         self.selected = None
         self.session_box = SessionBox(self)
         self._build_ui()
-        self.env_ready.connect(self._env_checked)
-        threading.Thread(target=self._check_env, daemon=True).start()
+        # checked in a thread of its own, handed over by the poll timer (a
+        # signal from the thread could outlive a window that is closed early)
+        self._env_result = []
+        result, python, installed, flags = self._env_result, self.python, installed, self.child_flags
+        threading.Thread(target=lambda: result.append(environment_problem(python, installed, flags)),
+                         daemon=True).start()
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self._poll)
         self.timer.start(POLL_MS)
@@ -931,7 +934,7 @@ class MapTab(QtWidgets.QWidget):
         row = QtWidgets.QHBoxLayout()
         self.quick_btn = QtWidgets.QPushButton("Quick look (newest burst)")
         self.quick_btn.setToolTip("Place the newest burst on the map so far: a minute or two")
-        self.quick_btn.clicked.connect(lambda: self.request_quick(None, now=True))
+        self.quick_btn.clicked.connect(lambda: self.request_quick(None))
         self.full_btn = QtWidgets.QPushButton("Build the full map")
         self.full_btn.setToolTip(
             "Every burst stabilised and fitted, registered together and merged:\n"
@@ -1069,9 +1072,6 @@ class MapTab(QtWidgets.QWidget):
         return w
 
     # ---- the environment ----
-    def _check_env(self):
-        self.env_ready.emit(environment_problem(self.python, self.installed, self.child_flags))
-
     def _env_checked(self, problem):
         self.env = problem
         if problem is None:
@@ -1103,12 +1103,14 @@ class MapTab(QtWidgets.QWidget):
         self._update_buttons()
 
     def set_folder(self, folder):
+        """show this session folder; False while a job runs on another"""
+        folder = os.path.abspath(folder) if folder else None
         if self.job is not None and self.folder and folder != self.folder:
-            return                      # the running job's folder stays in view
-        self.folder = os.path.abspath(folder) if folder else None
-        self.pending_quick = None if self.folder != folder else self.pending_quick
+            return False                # the running job's folder stays in view
+        self.folder = folder
         self._update_folder_label()
         self.refresh()
+        return True
 
     def out_dir(self):
         return os.path.join(self.folder, "limbusmap") if self.folder else None
@@ -1124,8 +1126,10 @@ class MapTab(QtWidgets.QWidget):
     def _choose_folder(self):
         start = self.folder or self.main.output_dir
         path = QtWidgets.QFileDialog.getExistingDirectory(self, "A session folder (holding burst_ folders)", start)
-        if path:
-            self.set_folder(path)
+        if path and not self.set_folder(path):
+            QtWidgets.QMessageBox.information(
+                self, "Map running", "Another folder can be shown once the running map finishes "
+                "(or is cancelled).")
 
     def _burst_dirs(self):
         if not self.folder or not os.path.isdir(self.folder):
@@ -1146,14 +1150,14 @@ class MapTab(QtWidgets.QWidget):
         if os.path.normcase(os.path.dirname(os.path.abspath(directory))) != os.path.normcase(s):
             return
         if self.folder != s:
-            self.set_folder(s)
+            self.set_folder(s)          # waits, while a job runs on another folder
         self._update_folder_label()
         if self.env is not None and self.env != "checking":
             self.session_box.show_result("Quick map unavailable: see the Map tab.", BAD)
             return
         self.request_quick(directory)
 
-    def request_quick(self, burst, now=False):
+    def request_quick(self, burst):
         if not self.folder:
             return
         if burst is None:
@@ -1162,7 +1166,7 @@ class MapTab(QtWidgets.QWidget):
                 self._banner("No burst in this session yet.", WARN)
                 return
             burst = dirs[-1]
-        self.pending_quick = burst
+        self.pending_quick = os.path.abspath(burst)      # its own session: the folder it is in
         name = short(burst)
         self.session_box.show_result(f"Quick map of {name}: waiting…", INFO)
         self._start_next()
@@ -1172,6 +1176,7 @@ class MapTab(QtWidgets.QWidget):
             return
         if self.pending_quick:
             burst, self.pending_quick = self.pending_quick, None
+            self.set_folder(os.path.dirname(burst))
             self._start("quick", [self.folder, "-o", self.out_dir(), "--quick", short(burst),
                                   "--threads", str(QUICK_THREADS)], burst=short(burst))
 
@@ -1271,12 +1276,18 @@ class MapTab(QtWidgets.QWidget):
 
     def _poll(self):
         """keep a running job out of the camera's way, and start what waits"""
+        if self.env == "checking" and self._env_result:
+            self._env_checked(self._env_result[0])
         busy = self.capturing()
         self.session_box.active()
         if self.job is not None:
+            was = self.job.paused
             self.job.pause(busy)
-            if self.job.paused:
+            if self.job.paused and not was:
+                self._format_before_pause = self.progress.format()
                 self.progress.setFormat("paused while the camera captures")
+            elif was and not self.job.paused:
+                self.progress.setFormat(getattr(self, "_format_before_pause", "running…"))
         elif not busy and self.pending_quick and self.env is None:
             self._start_next()
 
@@ -1491,8 +1502,7 @@ class MapTab(QtWidgets.QWidget):
         d = num(r.get("d_um"))
         rows = [
             ("Length", fmt(num(r.get("length_mm")), "{:.3f}", "mm")),
-            ("Diameter", f"{fmt(d, '{:.1f}', 'µm')} ({r.get('d_class', '')}"
-                         f"{', provisional' if truthy(r.get('diameter_provisional')) else ''})"),
+            ("Diameter", f"{fmt(d, '{:.1f}', 'µm')} ({r.get('d_class', '')})"),
             ("Red-cell speed", (fmt(sp, "{:.0f}", "µm/s") + (" (provisional)" if truthy(r.get("speed_provisional")) else " (reportable)"))
              if math.isfinite(sp) else "no reportable speed"),
             ("Speed over", fmt(100 * num(r.get("speed_length_share")), "{:.0f}", "% of its length")),

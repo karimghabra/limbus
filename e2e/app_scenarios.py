@@ -22,12 +22,19 @@ amount, through the app's own grab thread, preview, writers and analysis:
   vessels      each built-in segmenter finds vessels and draws its overlay
   live view    with no GPU, "Stabilize the live view" says it needs one and
                switches itself off; with one, it locks on
+  map          a patient session: each burst saved into its folder gets a
+               quick map in the background, paused while the camera
+               captures (a burst recorded meanwhile drops no frame), shown
+               with the burst's result in words; the Map tab builds the
+               full map with playbacks, shows it, selects a vessel by
+               clicking it, and plays a burst's playback
   camera       if a Basler camera is plugged in: it connects through pylon and
                records a short video and burst (skipped otherwise)
   closing      the window closes, leaving no process behind
 
 usage: python e2e/app_scenarios.py [--work DIR] [--keep] [--pause]
                                    [--report FILE] [--expect-installed]
+                                   [--only map]
 
 The Start-menu shortcut "LIMBUS Self-Test" runs this with --pause. Exit code
 0 when every check passes; a JSON report of each check goes to --report.
@@ -55,7 +62,9 @@ ap.add_argument("--pause", action="store_true", help="wait for Enter before exit
 ap.add_argument("--report", help="write a JSON report of every check here")
 ap.add_argument("--expect-installed", action="store_true",
                 help="fail, rather than skip, the checks that only apply to an installed copy")
-ap.add_argument("--timeout", type=float, default=60, help="minutes before giving up (default 60)")
+ap.add_argument("--timeout", type=float, default=90, help="minutes before giving up (default 90)")
+ap.add_argument("--only", choices=["map"],
+                help="run only these scenarios (with the environment, the camera and closing)")
 ARGS = ap.parse_args()
 
 WORK = os.path.abspath(ARGS.work or tempfile.mkdtemp(prefix="limbus_e2e_"))
@@ -825,6 +834,103 @@ def real_camera():
               f"{len(tifs)} TIFFs and a manifest saved")
 
 
+@step("map")
+def session_map():
+    """A patient session with the replay camera: the quick map after each
+    burst, a burst recorded while one runs, then the full map in the Map tab."""
+    tab = win.map_tab
+    if not use_scene(frames, "Replay (e2e)"):
+        check(False, "the replay camera streams the full scene again")
+        return
+    wait_for(lambda: tab.env != "checking", 300)
+    if tab.env is not None:
+        what, fix = tab.env if isinstance(tab.env, tuple) else (str(tab.env), "")
+        if INSTALLED:
+            check(False, "the installation can run the vessel map", f"{what} {fix}")
+        else:
+            skip("vessel map", f"{what} Fix: {fix}")
+        check("Fix:" in tab.env_label.text(), "the Map tab says what is missing and the exact fix")
+        return
+    box = tab.session_box
+    root = win.output_dir
+    session = os.path.join(root, "patient_e2e")
+    os.makedirs(session, exist_ok=True)
+    box.start(session, root)
+    box.quick_check.setChecked(True)
+    check(win.output_dir == session and tab.folder == session, "a session folder takes the captures")
+    n = int(2 * FPS)
+
+    def capture():
+        done = []
+        win.cam_thread.burst_finished.connect(done.append)
+        win.burst_unit.setCurrentIndex(0)
+        win.burst_frames.setValue(n)
+        win._burst_clicked()
+        wait_for(lambda: done and not win.bursting, 120)
+        win.cam_thread.burst_finished.disconnect(done.append)
+        pump(0.3)
+        return done[0] if done else {}
+
+    first = capture()
+    check(os.path.dirname(first.get("directory", "")) == session, "the burst is saved in the session folder")
+    check(wait_for(lambda: tab.job is not None and tab.job.running(), 20), "its quick map starts on its own")
+    pump(1.0)
+    second = capture()
+    job = tab.job
+    paused = (job is not None and job.paused_s > 0) or "paused while capturing" in tab.log.toPlainText()
+    check(second.get("written") == n and second.get("dropped") == 0,
+          f"a burst recorded while the quick map runs drops no frame ({second.get('written')} written, "
+          f"{second.get('dropped')} dropped)")
+    check(paused, "the quick map is paused while the camera captures")
+    ok = wait_for(lambda: tab.job is None and tab.pending_quick is None, JOB_TIMEOUT_S)
+    q = cr.maptab.read_json(os.path.join(session, "limbusmap", "quick", "quick.json"))
+    note("quick map: " + box.result.text())
+    check(ok and q and q.get("newest") == cr.maptab.short(second["directory"]) and q.get("status") in ("placed", "first"),
+          "the second burst is placed on the map, overlapping the first", str(q and q.get("message")))
+    check(box.result.text().startswith("✓") and box.thumb.isVisible(),
+          "the Camera tab shows the result in words and the coverage")
+    win.tabs.setCurrentWidget(tab)
+    pump(0.5)
+    check("Quick look" in tab.view_combo.currentText(), "the Map tab shows the quick look")
+    shot(win, "map_quick")
+
+    tab.video_check.setChecked(True)
+    tab.build_full()
+    check(tab.job is not None and tab.job.kind == "full", "the full map starts")
+    t0 = time.time()
+    ok = wait_for(lambda: tab.job is None, JOB_TIMEOUT_S)
+    note(f"full map in {time.time() - t0:.0f} s: " + " | ".join(tab.log.toPlainText().splitlines()[-4:]))
+    if not check(ok and tab.data is not None and tab.view_combo.currentText() == "Full map",
+                 "the full map is built and shown", tab.log.toPlainText()[-1500:]):
+        if tab.job is not None:
+            tab.cancel()
+        return
+    check(len(tab.data.vessels) > 0 and tab.model.rowCount() == len(tab.data.vessels),
+          f"the vessel table lists its {len(tab.data.vessels)} vessels")
+    vid = int(tab.data.vessels[0]["vessel"])
+    P = tab.data.geometry["vessels"][str(vid)]
+    x, y = P[len(P) // 2]
+    tab._map_clicked(x, y)
+    check(tab.selected is not None and "Vessel" in tab.vessel_title.text(), "clicking a vessel selects it")
+    shot(win, "map_full")
+    tab.side.setCurrentIndex(3)
+    pump(0.3)
+    check(tab.stats_form.rowCount() > 5, "the statistics of the map are shown")
+    tab.side.setCurrentIndex(4)
+    tab.burst_table.selectRow(0)
+    pump(0.3)
+    pb = tab._playback(tab._selected_burst())
+    if check(bool(pb), "the burst has its annotated playback", tab.burst_detail.text()):
+        dlg = cr.maptab.PlaybackDialog(pb, win)
+        dlg.show()
+        pump(1.0)
+        shown = dlg.view.pixmap() is not None and not dlg.view.pixmap().isNull()
+        dlg.done(0)
+        check(shown, "it plays in the app")
+    box.end_session()
+    check(win.output_dir == root, "ending the session restores the recordings folder")
+
+
 @step("closing")
 def closing():
     if INSTALLED and cr.INSTALLED:
@@ -856,24 +962,28 @@ def main():
          f"({time.time() - t0:.0f}s)")
 
     environment()
-    info = analysis_packages() or {}
-    no_console()
+    info = {} if ARGS.only else analysis_packages() or {}
+    if not ARGS.only:
+        no_console()
     win = cr.MainWindow()
     win.resize(1500, 950)
     win.show()
     pump(1.0)
     check(win.output_dir == RECORDINGS, "the app records into the chosen folder", win.output_dir)
     if connect():
-        focus_overlay()
-        videos()
-        got = bursts()
-        if got:
-            panel, ks = got
-            review(panel)
-            stabilize(panel, ks)
-            find_vessels(panel)
-        live_view(info.get("cuda", False))
-    real_camera()
+        if not ARGS.only:
+            focus_overlay()
+            videos()
+            got = bursts()
+            if got:
+                panel, ks = got
+                review(panel)
+                stabilize(panel, ks)
+                find_vessels(panel)
+            live_view(info.get("cuda", False))
+        session_map()
+    if not ARGS.only:
+        real_camera()
     closing()
 
     failed = [r for r in results if r["status"] == "FAIL"]

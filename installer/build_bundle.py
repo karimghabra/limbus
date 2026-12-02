@@ -12,7 +12,8 @@ installed:
                imageio-ffmpeg) and the Visual C++ runtime DLLs beside
                python.exe, so nothing has to be installed system-wide
     app/       the app's files as committed in git (camera_recorder.py,
-               analysis/, vesselmap/, assets/, e2e/), laid out as in the
+               maptab.py, analysis/, vesselmap/, limbusmap/ and the notebook
+               it runs, assets/, e2e/), laid out as in the
                repository, plus build_info.json (version, commit, packages),
                which also tells the app it is installed
     THIRD-PARTY-NOTICES.txt, licenses/
@@ -49,6 +50,10 @@ PYTHON_NUPKG_SHA256 = "0eb85c2dfccccf1b17352de4c397f69194035b7d37149eacc16f1147d
 # experiments and data under them never reach the installer
 APP_PATHS = ["camera_recorder.py", "analysis", "vesselmap", "assets", "e2e",
              "VERSION", "README.md"]
+
+# the Map tab (maptab.py) runs the session vessel map, which runs the
+# preprocessing notebook
+APP_PATHS += ["maptab.py", "limbusmap", "notebooks/foundation.py"]
 
 # The Visual C++ runtime, deployed app-locally beside python.exe (which
 # Microsoft allows for these redistributable files): torch, OpenCV and Qt
