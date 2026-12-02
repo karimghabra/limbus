@@ -9,6 +9,8 @@ amount, through the app's own grab thread, preview, writers and analysis:
                import loads, and every DLL they load comes from the
                installation or from Windows itself — none from another
                Python, ffmpeg or the system-wide VC++ redistributable
+  focus        the sharpness overlay is measured and drawn over the preview,
+               and the F key switches it; it stays on while recording below
   video        each recording preset writes a file that decodes, at the bit
                depth the preset promises (FFV1 bit-exact)
   bursts       the Capture-burst panel and the Record button save TIFF bursts
@@ -71,7 +73,7 @@ import tifffile  # noqa: E402
 
 sys.path.insert(0, APP)
 import camera_recorder as cr  # noqa: E402
-from PyQt5 import QtCore, QtWidgets  # noqa: E402
+from PyQt5 import QtCore, QtTest, QtWidgets  # noqa: E402
 
 INSTALLED = cr.INSTALLED or ARGS.expect_installed
 INSTALL_ROOT = os.path.dirname(APP) if cr.INSTALLED else None
@@ -469,6 +471,42 @@ def connect():
     return ok
 
 
+@step("focus overlay")
+def focus_overlay():
+    """The sharpness colours over the preview: measured and drawn while the
+    camera streams, switched off and on again by the F key. It is left on,
+    so the video and burst steps after it check recording with it running.
+    The run keeps its settings in its work folder, not the user's."""
+    win.tabs.setCurrentIndex(0)
+    win.activateWindow()
+    win.focus_check.setChecked(True)
+    ok = wait_for(lambda: win._current_sharpness() is not None, 10)
+    measured = win._sharp_worker.measured
+    pump(1.0)
+    rate = win._sharp_worker.measured - measured
+    r = win._current_sharpness()
+    check(ok and r is not None and rate >= 3 and win._sharp_worker.error is None,
+          f"sharpness measured and drawn ({rate} measurements a second, "
+          f"{1e3 * win._sharp_worker.last_seconds:.0f} ms each)", str(win._sharp_worker.error))
+    if r is not None:
+        rows, cols = r.cells.shape
+        check(cols == win.focus_grid.currentData() and np.isfinite(r.cells).any(),
+              f"a {cols}x{rows} grid; whole frame {r.whole:.2f}")
+    shot(win, "focus_overlay")
+    check(win.focus_shortcut.key().toString() == "F", "F is its shortcut")
+    if QtWidgets.QApplication.activeWindow() is win:
+        press, how = (lambda: QtTest.QTest.keyClick(win, QtCore.Qt.Key_F)), "the F key"
+    else:
+        # Windows may refuse to bring a window started in the background to
+        # the front, and a key only reaches the active window's shortcuts
+        press, how = win.focus_shortcut.activated.emit, "its shortcut (window not active)"
+    press()
+    off = not win.focus_check.isChecked() and win.cam_thread.sharpness is None
+    press()
+    check(off and win.focus_check.isChecked() and win.cam_thread.sharpness is not None,
+          f"{how} switches it off and on again")
+
+
 @step("video recording")
 def videos():
     refs = np.stack([cv2.resize((f >> 4).astype(np.float32), (W // 4, H // 4),
@@ -808,6 +846,8 @@ def main():
     threading.Thread(target=watchdog, daemon=True).start()
     print(f"LIMBUS end-to-end check — work folder {WORK}", flush=True)
     t0 = time.time()
+    QtCore.QSettings.setPath(QtCore.QSettings.IniFormat, QtCore.QSettings.UserScope,
+                             os.path.join(WORK, "settings"))
     app = QtWidgets.QApplication(sys.argv)
     MAKE_BACKEND = cr.make_backend
     current["step"] = "scene"
@@ -824,6 +864,7 @@ def main():
     pump(1.0)
     check(win.output_dir == RECORDINGS, "the app records into the chosen folder", win.output_dir)
     if connect():
+        focus_overlay()
         videos()
         got = bursts()
         if got:

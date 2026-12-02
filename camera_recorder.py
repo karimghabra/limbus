@@ -1523,6 +1523,315 @@ def make_backend(desc):
 
 
 # ----------------------------------------------------------------------------
+# focus overlay: how sharp each region of the live image is
+# ----------------------------------------------------------------------------
+#
+# A local focus measure for the operator who adjusts the slit lamp while
+# looking past the screen: the preview gets a coarse grid of colours, from
+# blurred to sharp, and a bar for the whole frame. It is computed from the
+# grabbed frames in a worker thread, a few times a second, and only reads
+# them: what is recorded is never touched.
+#
+# The measure, for each grid cell: the RMS of a difference-of-Gaussians band
+# (vessel-scale detail) with the band energy expected from sensor noise taken
+# away, divided by the cell's mean brightness. So it is a contrast, the same
+# for a dim and a bright view of the same tissue; plain noise, glare and dark
+# areas carry no band contrast beyond their noise and read as blurred.
+# Saturated glints, and a margin around them, are left out: their edges are
+# the sharpest thing in any frame, in focus or not.
+#
+# The frame is binned 2x2 first (to ~6.5 um per pixel at 3.26 um/px): binning
+# keeps sensor noise uncorrelated between pixels, which the noise estimate
+# relies on, and keeps the full 12 bits (the 8-bit preview is too coarse to
+# measure noise in dim areas).
+SHARPNESS_BIN = 2
+# Gaussian sigmas of the band, in binned pixels: about 1.4-3.6 camera pixels,
+# or 5-12 um, the scale of capillaries. Defocus removes this band long before
+# it softens the larger vessels.
+SHARPNESS_BAND = (0.7, 1.8)
+SHARPNESS_RATE_HZ = 10.0        # measurements per second, at most
+SHARPNESS_SATURATED = 0.97      # of full scale: a glint
+SHARPNESS_GLINT_MARGIN = 3      # binned pixels left out around a glint
+SHARPNESS_DARK = 0.03           # of full scale: too dark to judge
+# The noise energy taken away is overstated by this factor: estimated from
+# one cell of one frame, it scatters by up to a third either way, and that
+# scatter must not read as detail. In-focus tissue carries several times the
+# noise energy in the band, so it loses only a few per cent.
+SHARPNESS_NOISE_MARGIN = 1.5
+# Absolute scale: band contrast at the blurred and at the sharp end of the
+# colours, spaced logarithmically in between. Set from acA1920-40um bursts of
+# the conjunctiva (12.8-24.9 ms, 18-20 dB): cells read 0-0.001 badly out of
+# focus, 0.002-0.004 slightly so, and 0.006-0.016 in focus.
+SHARPNESS_CONTRAST = (0.001, 0.012)
+SHARPNESS_SMOOTH_S = 0.3        # time constant smoothing each cell's value
+# Relative scale: each cell against the best value it has shown lately.
+# That best fades with this time constant, so after a minute at a new spot
+# the old one no longer counts.
+SHARPNESS_PEAK_S = 20.0
+SHARPNESS_GRIDS = (4, 6, 8, 12, 16)     # cells across, offered in the UI
+SHARPNESS_DEFAULT_GRID = 8
+
+
+def _filter_gain(fn):
+    """How much a linear filter scales white noise (its kernel's L2 norm)."""
+    d = np.zeros((41, 41), np.float32)
+    d[20, 20] = 1.0
+    return float(np.sqrt((fn(d) ** 2).sum()))
+
+
+def _sharpness_band(img):
+    s1, s2 = SHARPNESS_BAND
+    return cv2.GaussianBlur(img, (0, 0), s1) - cv2.GaussianBlur(img, (0, 0), s2)
+
+
+# Immerkaer's noise kernel: blind to brightness ramps and largely to edges,
+# so its response in a cell is mostly noise
+_NOISE_KERNEL = np.float32([[1, -2, 1], [-2, 4, -2], [1, -2, 1]])
+
+
+def _sharpness_noise(img):
+    return cv2.filter2D(img, -1, _NOISE_KERNEL, borderType=cv2.BORDER_REFLECT)
+
+
+_BAND_GAIN = _filter_gain(_sharpness_band)
+_NOISE_GAIN = _filter_gain(_sharpness_noise)
+
+
+def sharpness_grid_shape(width, height, cols):
+    """(rows, cols) of square-ish cells covering a width x height image."""
+    cols = max(1, int(cols))
+    rows = max(1, int(round(cols * height / max(width, 1))))
+    return rows, cols
+
+
+def measure_sharpness(frame, cols=SHARPNESS_DEFAULT_GRID):
+    """Band contrast of each cell of a grid over the frame.
+
+    frame: 2-D uint8 or uint16 (MSB-aligned, as the cameras deliver 12 bits),
+    or a BGR colour image. Only read, never modified.
+    Returns (contrast, valid), two (rows, cols) arrays: contrast is >= 0,
+    valid is False where glare or darkness leaves too little to judge."""
+    frame = np.asarray(frame)
+    if frame.ndim == 3:
+        frame = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    full = float(np.iinfo(frame.dtype).max) if frame.dtype.kind in "ui" else 1.0
+    f = SHARPNESS_BIN
+    h, w = frame.shape[0] // f, frame.shape[1] // f
+    if h < 8 or w < 8:
+        rows, cols = sharpness_grid_shape(w, h, cols)
+        return np.zeros((rows, cols)), np.zeros((rows, cols), bool)
+    src = frame[:h * f, :w * f]
+    # cv2's area resize at an integer factor is the mean of each bin
+    img = cv2.resize(src, (w, h), interpolation=cv2.INTER_AREA).astype(np.float32)
+    # (a bin holding any saturated pixel is a glint: 255 keeps one in four
+    # from rounding away)
+    glint = (src >= SHARPNESS_SATURATED * full).view(np.uint8) * np.uint8(255)
+    glint = cv2.resize(glint, (w, h), interpolation=cv2.INTER_AREA) > 0
+    if glint.any():
+        k = 2 * SHARPNESS_GLINT_MARGIN + 1
+        glint = cv2.dilate(glint.view(np.uint8), np.ones((k, k), np.uint8)) > 0
+    rows, cols = sharpness_grid_shape(w, h, cols)
+    ch, cw = h // rows, w // cols
+    if ch < 2 or cw < 2:
+        return np.zeros((rows, cols)), np.zeros((rows, cols), bool)
+    H, W = ch * rows, cw * cols
+
+    def cells(a):
+        return (a[:H, :W].reshape(rows, ch, cols, cw)
+                .transpose(0, 2, 1, 3).reshape(rows, cols, ch * cw))
+
+    band = _sharpness_band(img)
+    keep = cells(~glint)
+    n = keep.sum(-1)
+    m = np.maximum(n, 1)
+    mean = (cells(img) * keep).sum(-1) / m
+    energy = (cells(band * band) * keep).sum(-1) / m
+    # noise from the median response (robust to the vessels in the cell),
+    # on every other pixel: plenty for a median, at half the cost
+    noise = np.median(np.abs(cells(_sharpness_noise(img)))[..., ::2], axis=-1)
+    sigma = noise / (0.6745 * _NOISE_GAIN)
+    detail = np.maximum(energy - SHARPNESS_NOISE_MARGIN * (sigma * _BAND_GAIN) ** 2, 0.0)
+    contrast = np.sqrt(detail) / np.maximum(mean, 1e-6)
+    valid = (n >= 0.5 * ch * cw) & (mean >= SHARPNESS_DARK * full)
+    return np.where(valid, contrast, 0.0), valid
+
+
+def absolute_sharpness(contrast):
+    """Band contrast on the fixed scale: 0 blurred .. 1 sharp."""
+    lo, hi = SHARPNESS_CONTRAST
+    c = np.maximum(np.asarray(contrast, float), 1e-9)
+    return np.clip(np.log(c / lo) / np.log(hi / lo), 0.0, 1.0)
+
+
+def relative_sharpness(contrast, best):
+    """Band contrast against the best seen lately: 1 at that best, 0 at a
+    quarter of it. A cell that has never shown detail above the blurred end
+    of the absolute scale stays at 0, so a featureless or noisy patch can't
+    read as being at its best."""
+    c = np.maximum(np.asarray(contrast, float), 1e-9)
+    best = np.asarray(best, float)
+    rel = np.clip(1.0 + 0.5 * np.log2(c / np.maximum(best, 1e-9)), 0.0, 1.0)
+    return np.where(best >= SHARPNESS_CONTRAST[0], rel, 0.0)
+
+
+class SharpnessTracker:
+    """Smooths each cell's contrast over time, remembers the best each cell
+    and the whole frame have shown lately, and turns them into scores."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.shape = None
+        self.t = None
+        self.value = None       # smoothed contrast per cell
+        self.best = None        # best smoothed contrast per cell, fading
+        self.overall_best = 0.0
+
+    def update(self, contrast, valid, t, mode="absolute"):
+        """Fold in one measurement taken at time t (seconds); returns the
+        scores to show (see SharpnessResult)."""
+        contrast = np.asarray(contrast, float)
+        valid = np.asarray(valid, bool)
+        if self.shape != contrast.shape:
+            self.reset()
+            self.shape = contrast.shape
+            self.value = contrast.copy()
+            self.best = np.where(valid, contrast, 0.0)
+            self.valid_t = np.where(valid, t, -np.inf)
+            dt = 0.0
+        else:
+            dt = max(t - self.t, 0.0)
+            a = 1.0 - np.exp(-dt / SHARPNESS_SMOOTH_S)
+            # a cell coming back from glare starts afresh, not from stale data
+            fresh = valid & (t - self.valid_t > 2 * SHARPNESS_SMOOTH_S)
+            self.value = np.where(fresh, contrast,
+                                  np.where(valid, self.value + a * (contrast - self.value),
+                                           self.value))
+            self.valid_t = np.where(valid, t, self.valid_t)
+        self.t = t
+        fade = np.exp(-dt / SHARPNESS_PEAK_S)
+        self.best = np.where(valid, np.maximum(self.value, self.best * fade), self.best * fade)
+        overall = float(np.median(self.value[valid])) if valid.any() else 0.0
+        self.overall_best = max(overall, self.overall_best * fade)
+        if mode == "relative":
+            cells = relative_sharpness(self.value, self.best)
+            whole = float(relative_sharpness(overall, self.overall_best))
+            whole_best = 1.0 if self.overall_best >= SHARPNESS_CONTRAST[0] else 0.0
+        else:
+            cells = absolute_sharpness(self.value)
+            whole = float(absolute_sharpness(overall))
+            whole_best = float(absolute_sharpness(self.overall_best))
+        cells = np.where(valid, cells, np.nan)
+        best_cell = None
+        if valid.any():
+            # the best-focused region: the most band contrast, whatever the mode
+            idx = np.unravel_index(np.argmax(np.where(valid, self.value, -1.0)), valid.shape)
+            best_cell = (int(idx[0]), int(idx[1]), float(cells[idx]))
+        return SharpnessResult(cells, whole, whole_best, best_cell, mode, t)
+
+
+class SharpnessResult:
+    """What the overlay shows. cells: (rows, cols) scores 0 (blurred) .. 1
+    (sharp), NaN where glare or darkness leaves nothing to judge. whole: the
+    whole frame's score, whole_best: the best it has been lately (on the
+    relative scale that best is 1 by definition). best_cell: (row, col,
+    score) of the best-focused region, or None."""
+
+    def __init__(self, cells, whole, whole_best, best_cell, mode, t):
+        self.cells = cells
+        self.whole = whole
+        self.whole_best = whole_best
+        self.best_cell = best_cell
+        self.mode = mode
+        self.t = t
+
+
+def _lower_thread_priority():
+    """Below the grab loop and the writers, if the OS lets us."""
+    try:
+        if sys.platform == "win32":
+            k32 = ctypes.windll.kernel32
+            k32.SetThreadPriority(k32.GetCurrentThread(), -1)   # BELOW_NORMAL
+        elif hasattr(os, "setpriority") and hasattr(threading, "get_native_id"):
+            os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10)
+    except Exception:
+        pass
+
+
+class SharpnessWorker:
+    """Measures sharpness on frames the grab loop offers, in its own thread.
+
+    offer() is called from the grab loop for every frame and never waits: at
+    most SHARPNESS_RATE_HZ times a second it keeps a reference to the frame
+    (no copy), replacing one not yet measured. The frame is only read.
+    on_result(SharpnessResult) is called from the worker thread."""
+
+    def __init__(self, on_result, cols=SHARPNESS_DEFAULT_GRID, mode="absolute"):
+        self.on_result = on_result
+        self.cols = cols
+        self.mode = mode
+        self.measured = 0
+        self.error = None
+        self.last_seconds = 0.0     # how long the last measurement took
+        self._frame = None
+        self._next_offer = 0.0
+        self._wake = threading.Event()
+        self._stop = threading.Event()
+        self._tracker = SharpnessTracker()
+        self._thread = None
+
+    def start(self):
+        if self._thread is None or not self._thread.is_alive():
+            self._stop.clear()
+            self._thread = threading.Thread(target=self._run, name="sharpness", daemon=True)
+            self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+        self._wake.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+            if self._thread.is_alive():
+                return          # still measuring: start() will carry on with it
+        self._thread = None
+        self._frame = None
+        self._tracker.reset()
+
+    def offer(self, frame):
+        now = time.monotonic()
+        if now < self._next_offer:
+            return
+        self._next_offer = now + 1.0 / SHARPNESS_RATE_HZ
+        self._frame = frame
+        self._wake.set()
+
+    def _run(self):
+        _lower_thread_priority()
+        cols = None
+        while not self._stop.is_set():
+            if not self._wake.wait(0.5):
+                continue
+            self._wake.clear()
+            frame, self._frame = self._frame, None
+            if frame is None or self._stop.is_set():
+                continue
+            if self.cols != cols:
+                cols = self.cols
+                self._tracker.reset()
+            t0 = time.monotonic()
+            try:
+                contrast, valid = measure_sharpness(frame, cols)
+                result = self._tracker.update(contrast, valid, t0, self.mode)
+            except Exception as exc:        # never let it take anything down
+                self.error = f"{type(exc).__name__}: {exc}"
+                continue
+            self.last_seconds = time.monotonic() - t0
+            self.measured += 1
+            self.on_result(result)
+
+
+# ----------------------------------------------------------------------------
 # camera thread: grabs frames continuously, feeds preview + recorder
 # ----------------------------------------------------------------------------
 
@@ -1553,6 +1862,7 @@ class CameraThread(QtCore.QThread):
         self.latest_status = {}
         self.frame_index = 0        # frames grabbed so far, numbering them
         self.live = None            # stabilize.live.LiveClient while the view is stabilized
+        self.sharpness = None       # SharpnessWorker while the focus overlay is on
 
     # ---- called from the GUI thread ----------------------------------------
     def apply(self, **settings):
@@ -1697,6 +2007,10 @@ class CameraThread(QtCore.QThread):
                 live = self.live
                 if live is not None:
                     live.offer(frame, self.frame_index)
+                # the focus overlay: likewise never waits, and only reads
+                sharpness = self.sharpness
+                if sharpness is not None:
+                    sharpness.offer(frame)
 
                 now = time.monotonic()
                 fps_count += 1
@@ -3192,10 +3506,145 @@ class ReviewTab(QtWidgets.QWidget):
 # GUI
 # ----------------------------------------------------------------------------
 
+# ----------------------------------------------------------------------------
+# focus overlay: drawing it, remembering its settings, the optional clicks
+# ----------------------------------------------------------------------------
+
+def app_settings():
+    """Where the app remembers choices between sessions (an INI file in the
+    user's settings folder: %APPDATA%\\LIMBUS\\recorder.ini on Windows)."""
+    return QtCore.QSettings(QtCore.QSettings.IniFormat, QtCore.QSettings.UserScope,
+                            "LIMBUS", "recorder")
+
+
+# Blurred to sharp: plasma, from deep blue through magenta and orange to
+# bright yellow. Its brightness rises steadily, and blue against yellow is
+# the colour contrast peripheral vision keeps best.
+SHARPNESS_RGB = cv2.applyColorMap(np.arange(256, dtype=np.uint8).reshape(-1, 1),
+                                  cv2.COLORMAP_PLASMA)[:, 0, ::-1].copy()
+SHARPNESS_MAX_AGE_S = 1.0     # an older measurement is not drawn
+DEFAULT_OVERLAY_OPACITY = 40  # percent
+
+
+def sharpness_color(score, alpha=255):
+    r, g, b = SHARPNESS_RGB[int(round(np.clip(score, 0.0, 1.0) * 255))]
+    return QtGui.QColor(int(r), int(g), int(b), int(alpha))
+
+
+def sharpness_legend(width=90, height=14):
+    """The colour scale, blurred (left) to sharp (right)."""
+    img = np.ascontiguousarray(
+        np.repeat(SHARPNESS_RGB[np.linspace(0, 255, width).astype(int)][None], height, 0))
+    qimg = QtGui.QImage(img.data, width, height, 3 * width, QtGui.QImage.Format_RGB888)
+    return QtGui.QPixmap.fromImage(qimg.copy())
+
+
+def paint_sharpness(pix, result, opacity, shift=(0.0, 0.0)):
+    """Draw a SharpnessResult over a preview pixmap, in place: each grid cell
+    washed with its colour, a frame around the best-focused cell, and a bar
+    at the right edge filled to the whole frame's sharpness, with a white
+    line at the best cell's and a thin one at the best the frame has been
+    lately. shift: how far (x, y, in pixmap pixels) the image in the pixmap
+    has been moved; the grid moves with it, off the border that leaves."""
+    w, h = pix.width(), pix.height()
+    rows, cols = result.cells.shape
+    p = QtGui.QPainter(pix)
+    p.setPen(QtCore.Qt.NoPen)
+    p.translate(int(round(shift[0])), int(round(shift[1])))
+    alpha = 255 * opacity / 100.0
+    xs = np.linspace(0, w, cols + 1).round().astype(int)
+    ys = np.linspace(0, h, rows + 1).round().astype(int)
+    for r in range(rows):
+        for c in range(cols):
+            s = result.cells[r, c]
+            if np.isfinite(s):
+                p.fillRect(xs[c], ys[r], xs[c + 1] - xs[c], ys[r + 1] - ys[r],
+                           sharpness_color(s, alpha))
+    if result.best_cell is not None:
+        r, c, _ = result.best_cell
+        t = max(3, w // 160)
+        rect = QtCore.QRect(xs[c], ys[r], xs[c + 1] - xs[c], ys[r + 1] - ys[r])
+        p.setBrush(QtCore.Qt.NoBrush)
+        p.setPen(QtGui.QPen(QtGui.QColor(0, 0, 0, 200), t + 4))
+        p.drawRect(rect.adjusted(t, t, -t, -t))
+        p.setPen(QtGui.QPen(QtGui.QColor(255, 255, 255), t))
+        p.drawRect(rect.adjusted(t, t, -t, -t))
+    p.resetTransform()
+    # the bar: opaque whatever the opacity, so it can be read at a glance
+    bw = max(18, w // 20)
+    x0 = w - bw
+    p.setPen(QtCore.Qt.NoPen)
+    p.fillRect(x0, 0, bw, h, QtGui.QColor(0, 0, 0, 170))
+    fill = int(round(result.whole * h))
+    if fill > 0:
+        p.fillRect(x0, h - fill, bw, fill, sharpness_color(result.whole))
+    lt = max(3, h // 100)
+    if result.best_cell is not None:
+        y = int(round(h - result.best_cell[2] * h))
+        y = min(max(y, lt // 2), h - lt // 2)
+        p.fillRect(x0, y - lt // 2, bw, lt, QtGui.QColor(255, 255, 255))
+    if result.mode == "absolute" and result.whole_best > 0:
+        y = int(round(h - result.whole_best * h))
+        y = min(max(y, 1), h - 1)
+        p.fillRect(x0, y - 1, bw, 2, QtGui.QColor(200, 200, 200))
+    p.end()
+
+
+class FocusClicker:
+    """Clicks faster as the whole frame gets sharper: about 1.5 a second
+    when blurred, 12 when sharp. QtMultimedia is loaded only when the clicks
+    are switched on; without it (or a sound device) start() says why.
+    score() gives the sharpness now, or None while there is none to hear."""
+
+    def __init__(self, parent, score):
+        self.parent = parent
+        self.effect = None
+        self.score = score
+        self.timer = QtCore.QTimer(parent)
+        self.timer.setSingleShot(True)
+        self.timer.timeout.connect(self._tick)
+
+    def start(self):
+        if self.effect is None:
+            try:
+                from PyQt5 import QtMultimedia
+                import tempfile
+                import wave
+                path = os.path.join(tempfile.gettempdir(), "limbus_focus_click.wav")
+                rate = 22050
+                t = np.arange(int(0.012 * rate)) / rate
+                tone = np.sin(2 * np.pi * 2000 * t) * np.exp(-t / 0.003)
+                with wave.open(path, "wb") as f:
+                    f.setnchannels(1)
+                    f.setsampwidth(2)
+                    f.setframerate(rate)
+                    f.writeframes((tone * 20000).astype("<i2").tobytes())
+                effect = QtMultimedia.QSoundEffect(self.parent)
+                effect.setSource(QtCore.QUrl.fromLocalFile(path))
+                effect.setVolume(0.6)
+                self.effect = effect
+            except Exception as exc:
+                return f"No sound: {exc}"
+        self.timer.start(100)
+        return None
+
+    def stop(self):
+        self.timer.stop()
+
+    def _tick(self):
+        score = self.score()
+        if score is not None and self.effect is not None:
+            self.effect.play()
+        s = 0.0 if score is None else float(np.clip(score, 0.0, 1.0))
+        self.timer.start(int(1000 / (1.5 * 8.0 ** s)))
+
+
 class MainWindow(QtWidgets.QMainWindow):
     # from the live stabilizer's own thread, delivered in the GUI thread
     live_results = QtCore.pyqtSignal(list, dict)
     live_state = QtCore.pyqtSignal(str, str)
+    # from the focus overlay's worker thread: a SharpnessResult
+    sharpness_ready = QtCore.pyqtSignal(object)
 
     def __init__(self):
         super().__init__()
@@ -3390,6 +3839,11 @@ class MainWindow(QtWidgets.QMainWindow):
         if not os.path.isfile(os.path.join(ANALYSIS_DIR, "stabilize", "live.py")):
             self.live_check.setEnabled(False)
             self.live_status.setText("Unavailable: analysis/stabilize wasn't found beside the app.")
+
+        # focus overlay: colours over the preview showing how sharp each
+        # region is, readable out of the corner of the eye while adjusting
+        # the slit lamp. Measured in a worker thread; recording is unaffected.
+        self._build_focus_box(side)
 
         # settings
         settings = QtWidgets.QGroupBox("Camera settings")
@@ -3713,6 +4167,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.cam_thread.info.connect(self._on_info)
         self.cam_thread.status_ready.connect(self._on_status)
         self.cam_thread.burst_finished.connect(self._on_burst_finished)
+        self._sharp_result = None
+        if self.focus_check.isChecked():
+            self.cam_thread.sharpness = self._sharp_worker
         self.cam_thread.start()
 
     def _apply(self, **kw):
@@ -3849,7 +4306,9 @@ class MainWindow(QtWidgets.QMainWindow):
                 return
         self._display(frame)
 
-    def _display(self, frame):
+    def _display(self, frame, shift=(0.0, 0.0)):
+        """Show a preview image. shift: how far (x, y, in its pixels) it has
+        been moved from where the camera saw it."""
         if frame.ndim == 2:
             h, w = frame.shape
             qimg = QtGui.QImage(frame.data, w, h, w,
@@ -3858,10 +4317,17 @@ class MainWindow(QtWidgets.QMainWindow):
             h, w, _ = frame.shape
             qimg = QtGui.QImage(frame.data, w, h, 3 * w,
                                 QtGui.QImage.Format_BGR888)
-        pix = QtGui.QPixmap.fromImage(qimg.copy())
-        self.preview.setPixmap(pix.scaled(
+        pix = QtGui.QPixmap.fromImage(qimg.copy()).scaled(
             self.preview.size(), QtCore.Qt.KeepAspectRatio,
-            QtCore.Qt.SmoothTransformation))
+            QtCore.Qt.SmoothTransformation)
+        self._preview_plain = pix
+        sharp = self._current_sharpness()
+        if sharp is not None:
+            pix = pix.copy()
+            k = pix.width() / w
+            paint_sharpness(pix, sharp, self.focus_opacity.value(),
+                            (shift[0] * k, shift[1] * k))
+        self.preview.setPixmap(pix)
 
     # ---- stabilized live view -------------------------------------------------
     def _live_toggled(self, on):
@@ -3986,12 +4452,14 @@ class MainWindow(QtWidgets.QMainWindow):
     def _live_display(self, frame, offset):
         """Show a preview shifted back into place. A frame that didn't
         register (a blink, a saccade) isn't shown: the last stabilized one
-        stays. Shifted by the last good offset instead, it would jump by as
+        stays, without the focus colours, which no longer describe it. Shifted by the last good offset instead, it would jump by as
         much as the eye moved. offset None: no offset came in time; the
         frame is shown at the last good one rather than freezing the view."""
         if offset is not None and offset[2]:
             dx, dy = offset[0], offset[1]
         elif offset is not None:
+            if self._preview_plain is not None:
+                self.preview.setPixmap(self._preview_plain)
             return
         elif self._live_hold is not None:
             dx, dy = self._live_hold
@@ -4003,7 +4471,153 @@ class MainWindow(QtWidgets.QMainWindow):
         m = np.float32([[1, 0, -dx * s], [0, 1, -dy * s]])
         self._display(cv2.warpAffine(frame, m, (frame.shape[1], frame.shape[0]),
                                      flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT,
-                                     borderValue=0))
+                                     borderValue=0), (-dx * s, -dy * s))
+
+    # ---- focus overlay ----------------------------------------------------------
+    def _build_focus_box(self, side):
+        settings = app_settings()
+        box = QtWidgets.QGroupBox("Focus overlay")
+        lay = QtWidgets.QVBoxLayout(box)
+        self.focus_check = QtWidgets.QCheckBox("Show sharpness colours  (F)")
+        self.focus_check.setToolTip(
+            "Colour each region of the live image by how sharp it is, from\n"
+            "blue (blurred) to yellow (sharp), with a frame around the\n"
+            "sharpest region and a bar at the right edge for the whole frame.\n"
+            "Glare and dark areas stay uncoloured. Press F to switch it on\n"
+            "or off. Recording and bursts are unaffected.")
+        self.focus_check.setChecked(settings.value("focus/on", True, type=bool))
+        lay.addWidget(self.focus_check)
+
+        legend = QtWidgets.QHBoxLayout()
+        legend.addWidget(QtWidgets.QLabel("blurred"))
+        bar = QtWidgets.QLabel()
+        bar.setPixmap(sharpness_legend())
+        legend.addWidget(bar)
+        legend.addWidget(QtWidgets.QLabel("sharp"))
+        legend.addStretch(1)
+        lay.addLayout(legend)
+
+        form = QtWidgets.QFormLayout()
+        self.focus_mode = QtWidgets.QComboBox()
+        self.focus_mode.addItem("Absolute", "absolute")
+        self.focus_mode.addItem("Relative to recent best", "relative")
+        self.focus_mode.setToolTip(
+            "Absolute: a colour always means the same sharpness (a fixed\n"
+            "scale, set from recordings of the conjunctiva).\n"
+            "Relative: each region against the best it has shown in the\n"
+            "last half minute or so; yellow means as sharp as it has been,\n"
+            "so it shows whether an adjustment made things better or worse.")
+        mode = settings.value("focus/mode", "absolute", type=str)
+        self.focus_mode.setCurrentIndex(max(0, self.focus_mode.findData(mode)))
+        form.addRow("Colours", self.focus_mode)
+
+        self.focus_grid = QtWidgets.QComboBox()
+        for n in SHARPNESS_GRIDS:
+            self.focus_grid.addItem(f"{n} across", n)
+        self.focus_grid.setToolTip("How many regions across the image: fewer\n"
+                                   "and bigger is easier to see from the side.")
+        grid = settings.value("focus/grid", SHARPNESS_DEFAULT_GRID, type=int)
+        idx = self.focus_grid.findData(grid)
+        self.focus_grid.setCurrentIndex(idx if idx >= 0 else
+                                        self.focus_grid.findData(SHARPNESS_DEFAULT_GRID))
+        form.addRow("Grid", self.focus_grid)
+
+        self.focus_opacity = QtWidgets.QSlider(QtCore.Qt.Horizontal)
+        self.focus_opacity.setRange(10, 90)
+        self.focus_opacity.setValue(settings.value("focus/opacity", DEFAULT_OVERLAY_OPACITY,
+                                                   type=int))
+        self.focus_opacity.setToolTip("How strongly the colours cover the image")
+        form.addRow("Opacity", self.focus_opacity)
+        lay.addLayout(form)
+
+        self.focus_sound = QtWidgets.QCheckBox("Click faster when sharper")
+        self.focus_sound.setToolTip(
+            "A click that speeds up as the whole frame gets sharper (about\n"
+            "1.5 a second blurred, 12 sharp), to follow focus by ear.")
+        self.focus_sound.setChecked(settings.value("focus/sound", False, type=bool))
+        lay.addWidget(self.focus_sound)
+        self.focus_status = QtWidgets.QLabel("")
+        self.focus_status.setWordWrap(True)
+        self.focus_status.setStyleSheet("color: #555555; font-size: 11px;")
+        self.focus_status.setVisible(False)
+        lay.addWidget(self.focus_status)
+        side.addWidget(box)
+
+        self._sharp_result = None
+        self._preview_plain = None      # the preview on screen, without the colours
+        self._sharp_worker = SharpnessWorker(self.sharpness_ready.emit,
+                                             self.focus_grid.currentData(),
+                                             self.focus_mode.currentData())
+        self._clicker = FocusClicker(
+            self, lambda: getattr(self._current_sharpness(), "whole", None))
+        self.sharpness_ready.connect(self._on_sharpness)
+        self.focus_check.toggled.connect(self._focus_toggled)
+        self.focus_mode.currentIndexChanged.connect(self._focus_settings_changed)
+        self.focus_grid.currentIndexChanged.connect(self._focus_settings_changed)
+        self.focus_opacity.valueChanged.connect(self._focus_settings_changed)
+        self.focus_sound.toggled.connect(self._focus_sound_toggled)
+        # F works from anywhere in the window, without looking; a text or
+        # number field being typed in keeps its F
+        self.focus_shortcut = QtWidgets.QShortcut(QtGui.QKeySequence("F"), self)
+        self.focus_shortcut.setContext(QtCore.Qt.WindowShortcut)
+        self.focus_shortcut.activated.connect(self.focus_check.toggle)
+        self._focus_toggled(self.focus_check.isChecked(), save=False)
+        if self.focus_sound.isChecked():
+            self._focus_sound_toggled(True, save=False)
+
+    def _focus_toggled(self, on, save=True):
+        if save:
+            app_settings().setValue("focus/on", bool(on))
+        if on:
+            self._sharp_worker.start()
+        else:
+            self._sharp_worker.stop()
+            self._sharp_result = None
+        if self.cam_thread is not None:
+            self.cam_thread.sharpness = self._sharp_worker if on else None
+        self.focus_sound.setEnabled(on)
+
+    def _focus_settings_changed(self, *_):
+        mode, grid = self.focus_mode.currentData(), self.focus_grid.currentData()
+        s = app_settings()
+        s.setValue("focus/mode", mode)
+        s.setValue("focus/grid", int(grid))
+        s.setValue("focus/opacity", self.focus_opacity.value())
+        self._sharp_worker.mode = mode
+        self._sharp_worker.cols = grid
+        if self._sharp_result is not None and (
+                self._sharp_result.mode != mode
+                or self._sharp_result.cells.shape[1] != grid):
+            self._sharp_result = None       # don't draw the old grid or scale
+
+    def _focus_sound_toggled(self, on, save=True):
+        if save:
+            app_settings().setValue("focus/sound", bool(on))
+        if not on:
+            self._clicker.stop()
+            self.focus_status.setVisible(False)
+            return
+        why = self._clicker.start()
+        self.focus_status.setText(why or "")
+        self.focus_status.setVisible(bool(why))
+
+    def _on_sharpness(self, result):
+        if not self.focus_check.isChecked():
+            return
+        if (result.mode != self.focus_mode.currentData()
+                or result.cells.shape[1] != self.focus_grid.currentData()):
+            return
+        self._sharp_result = result
+
+    def _current_sharpness(self):
+        """The measurement to draw, or None when off or out of date (a
+        stalled measurement must not keep showing an old picture)."""
+        r = self._sharp_result
+        if r is None or not self.focus_check.isChecked():
+            return None
+        if time.monotonic() - r.t > SHARPNESS_MAX_AGE_S:
+            return None
+        return r
 
     # ---- recording ----------------------------------------------------------
     def _record_pressed(self):
@@ -4781,7 +5395,10 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.cam_thread.live = None
             client.stop()
         if self.cam_thread:
+            self.cam_thread.sharpness = None
             self.cam_thread.shutdown()
+        self._sharp_worker.stop()
+        self._clicker.stop()
         self.review.shutdown()
         event.accept()
 
