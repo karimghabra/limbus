@@ -261,7 +261,9 @@ def dashboard(B, net, path, title, cover_img=None):
     from matplotlib.collections import LineCollection
     import matplotlib
     Mg = B["Mg"]; rows = B["rows"]; Hm, Wm = Mg["shape"]
-    fig = plt.figure(figsize=(16, 10)); fig.text(0.02, 0.962, title, fontsize=15, fontweight="bold")
+    mh = float(np.clip(7.6 * Hm / max(Wm, 1), 1.5, 6.5)); FH = 1.45 + mh + 0.55 + 2.7 + 0.45      # figure height (in) from the map's shape
+    fy = lambda inch_from_top: 1.0 - inch_from_top / FH                                        # inches from the top -> figure fraction
+    fig = plt.figure(figsize=(16, FH)); fig.text(0.02, fy(0.4), title, fontsize=15, fontweight="bold")
     sp = np.array([r["speed_um_s"] for r in rows]) if rows else np.zeros(0); dv = np.array([r["d_um"] for r in rows]) if rows else np.zeros(0)
     Lr = np.array([r["length_mm"] for r in rows]) if rows else np.zeros(0)
     f = lambda v, fmt: "-" if v is None or (isinstance(v, float) and not np.isfinite(v)) else fmt.format(v)
@@ -272,7 +274,7 @@ def dashboard(B, net, path, title, cover_img=None):
              ("across seams", f"{net.get('stitched_vessels', 0)} vessels")]
     hx = [0.02, 0.095, 0.155, 0.23, 0.33, 0.42, 0.50, 0.585, 0.68, 0.84]
     for i, (a, b) in enumerate(heads):
-        fig.text(hx[i], 0.925, a, fontsize=8.5, color=INK2); fig.text(hx[i], 0.898, b, fontsize=11.5, fontweight="bold")
+        fig.text(hx[i], fy(0.75), a, fontsize=8.5, color=INK2); fig.text(hx[i], fy(1.02), b, fontsize=11.5, fontweight="bold")
 
     def map_ax(rect, ttl):
         ax = fig.add_axes(rect); ax.set_title(ttl); s = max(1, int(max(Hm, Wm) / 1500))
@@ -282,7 +284,7 @@ def dashboard(B, net, path, title, cover_img=None):
         x1 = Wm - 60; ax.plot([x1 - 1000 / UM, x1], [Hm - 40, Hm - 40], color=INK, lw=2); ax.text(x1 - 500 / UM, Hm - 60, "1 mm", ha="center", va="bottom", fontsize=8)
         return ax
     J = [n for n in Mg["nodes"] if n["kind"] in ("junction", "t-contact")]; X = [n for n in Mg["nodes"] if n["kind"] == "crossing"]
-    ax = map_ax([0.015, 0.40, 0.475, 0.45], "Network: diameter class, branch points, crossings")
+    ax = map_ax([0.015, fy(1.45 + mh), 0.475, mh / FH], "Network: diameter class, branch points, crossings")
     for c in ("unresolved", "provisional", "measured"):
         sel = [(v, r) for v, r in zip(Mg["vessels"], rows) if r["d_class"] == c]
         if sel: ax.add_collection(LineCollection([v["P"][::3] for v, _ in sel], colors=CLASS_COL[c], linewidths=[float(np.clip(0.04 * r["d_um"], 0.5, 4.0)) for _, r in sel], capstyle="round"))
@@ -290,7 +292,7 @@ def dashboard(B, net, path, title, cover_img=None):
     if X: ax.scatter([n["p"][0] for n in X], [n["p"][1] for n in X], s=9, marker="x", color=INK, zorder=5, linewidths=0.6)
     for c, lab in (("measured", "width, 30 µm and up"), ("provisional", "width, 20-30 µm"), ("unresolved", "from contrast, under 20 µm")): ax.plot([], [], color=CLASS_COL[c], lw=2.5, label=lab)
     ax.legend(loc="lower left", fontsize=7.5, ncol=3, frameon=True, facecolor="white", edgecolor="none", framealpha=0.85)
-    ax = map_ax([0.485, 0.40, 0.475, 0.45], "Red-cell speed (grey: no reportable speed)")
+    ax = map_ax([0.485, fy(1.45 + mh), 0.475, mh / FH], "Red-cell speed (grey: no reportable speed)")
     vmax = float(np.nanpercentile(sp, 95)) if np.isfinite(sp).any() else 1.0
     grey = [v["P"][::3] for v, r in zip(Mg["vessels"], rows) if not np.isfinite(r["speed_um_s"])]
     if grey: ax.add_collection(LineCollection(grey, colors="#a8a8a8", linewidths=0.8))
@@ -298,8 +300,8 @@ def dashboard(B, net, path, title, cover_img=None):
     if fs:
         lc = LineCollection([v["P"][::3] for v, _ in fs], cmap=matplotlib.colormaps["plasma"], linewidths=[float(np.clip(0.04 * r["d_um"], 0.7, 4.0)) for _, r in fs])
         lc.set_array(np.array([r["speed_um_s"] for _, r in fs])); lc.set_clim(0, vmax); ax.add_collection(lc)
-        cb = fig.colorbar(lc, cax=fig.add_axes([0.962, 0.48, 0.005, 0.28])); cb.ax.tick_params(labelsize=6.5); cb.ax.set_title("µm/s", fontsize=7)
-    y0, hh, ww = 0.08, 0.24, 0.15; xs = [0.04 + 0.192 * i for i in range(5)]
+        cb = fig.colorbar(lc, cax=fig.add_axes([0.962, fy(1.45 + 0.8 * mh), 0.005, 0.6 * mh / FH])); cb.ax.tick_params(labelsize=6.5); cb.ax.set_title("µm/s", fontsize=7)
+    y0, hh, ww = fy(FH - 0.75), 2.2 / FH, 0.15; xs = [0.04 + 0.192 * i for i in range(5)]
     ax = fig.add_axes([xs[0], y0, ww, hh]); ax.set_title("Diameter"); bins = np.arange(0, 121, 5)
     if len(dv): ax.hist([dv[[r["d_class"] == c for r in rows]] for c in ("unresolved", "provisional", "measured")], bins=bins, stacked=True, color=[CLASS_COL[c] for c in ("unresolved", "provisional", "measured")])
     ax.set_xlabel("diameter, µm"); ax.set_ylabel("vessels")
@@ -316,7 +318,7 @@ def dashboard(B, net, path, title, cover_img=None):
     ax.set_xlabel("arc / chord (vessels of 0.18 mm and longer)"); ax.set_ylabel("vessels")
     ax = fig.add_axes([xs[4], y0, ww + 0.02, hh]); ax.set_title("Coverage"); ax.axis("off")
     if cover_img is not None: ax.imshow(cover_img[..., ::-1], interpolation="antialiased")
-    fig.text(0.02, 0.012, "Vessels of 10 µm and wider (the pipeline's cut). Diameters under 20 µm come from contrast and are not resolved; 20-30 µm are provisional. "
+    fig.text(0.02, 0.1 / FH, "Vessels of 10 µm and wider (the pipeline's cut). Diameters under 20 µm come from contrast and are not resolved; 20-30 µm are provisional. "
              "Speeds above 7 px/frame may be aliased (lower bounds). Point size: vessel length.", fontsize=7.5, color=INK2)
     fig.savefig(path, dpi=110); plt.close(fig)
 

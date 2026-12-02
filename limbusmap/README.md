@@ -26,8 +26,9 @@
 
 Per burst, `OUT/bursts/<burst>/` keeps the field, the fit (`fit/`), the burst's own statistics (`stats/`) and
 `log.txt`; `OUT/session.json` records every step's runtime and memory, the registration and the islands. A run that
-is interrupted continues where it stopped (finished steps are not repeated). `--video` also writes each burst's
-annotated playback.
+is interrupted continues where it stopped (finished steps are not repeated). The large intermediates (raw frames,
+tiles, the residual video: several GB per 20 s burst) are deleted once a burst is through, unless `--keep`.
+`--video` also writes each burst's annotated playback.
 
 Pixel scale: 3.26 µm per pixel (the ruler measurement in `docs/synthetic_conjunctiva_anatomy.md` §1.3).
 

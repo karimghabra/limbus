@@ -96,7 +96,7 @@ def summary_lines(rec, bursts):
     L = []
     for b in bursts:
         st = "ok" if b.get("ok") else "NOT USED: " + str(b.get("why"))
-        L.append(f"  {b['name']}: {st}; {b.get('vessels') or 0} vessels, field {b.get('field_mm2') or 0:.1f} mm2, {b.get('t_s', 0) / 60:.1f} min")
+        L.append(f"  {b['name']}: {st}; {b.get('vessels') or 0} vessels, field {b.get('field_mm2') or 0:.1f} mm2, {b.get('t_s', 0) / 60:.1f} min, peak {b.get('peak_gb') or 0:.1f} GB per process")
     isl = rec.get("islands", [])
     for k, i in enumerate(isl):
         L.append(f"  map{'' if k == 0 else f' island {k + 1}'}: {len(i['bursts'])} bursts, {i.get('area_mm2', 0):.1f} mm2 seen, {i.get('gap_mm2', 0):.2f} mm2 of gaps inside"

@@ -24,11 +24,12 @@ from .sysutil import tree_rss_gb, LINUX
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STEPS = ["scan", "plan", "raw", "patches", "merge", "fit", "stats", "video"]
 THREADS = int(os.environ.get("LIMBUSMAP_THREADS", "6"))      # thread budget of the whole run
+PEAKS = {}                                                   # log file -> step -> peak resident memory of one process of that step, GB
 
 
 def _env(threads):
     e = dict(os.environ, PYTHONPATH=ROOT + os.pathsep + os.environ.get("PYTHONPATH", ""), MPLBACKEND="Agg", OPENCV_LOG_LEVEL="ERROR",
-             PYTHONDONTWRITEBYTECODE="1")
+             PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8")
     for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"): e[k] = str(threads)
     return e
 
@@ -55,6 +56,7 @@ def run(mod, args, log, threads=2, cores=None, cap_gb=3.0, timeout_s=3600, extra
             if why:
                 pr.kill(); pr.wait(); f.write(f"STOPPED: {why} (cap {cap_gb} GB, {timeout_s} s)\n"); return why
         f.write(f"# {mod}: {time.time() - t0:.0f} s, peak {peak:.2f} GB\n")
+        PEAKS.setdefault(log, {}); PEAKS[log][mod] = round(max(PEAKS[log].get(mod, 0.0), peak), 2)
         return pr.returncode
 
 
@@ -146,11 +148,13 @@ def process(burst_dir, d, video=False, keep=False, upto="stats", log_fn=print):
         timed("video", lambda: run("playback", [d, name], log, threads=2, cap_gb=3.0, timeout_s=1800))
     if not keep and (fj or not mj.get("ok", True)):              # the large intermediates go once the fit is through
         _rm(f"{d}/raw.npy"); _rm(f"{d}/patches")
-        if not video: _rm(f"{d}/field/stab8.npy")
+        if not video or os.path.exists(f"{d}/video.json"): _rm(f"{d}/field/stab8.npy")
+        if os.path.exists(f"{d}/stats/vessels.csv") or not fj.get("ok"): _rm(f"{d}/field/hvp.npy")      # the residual video: GBs; the map needs maps.npz, fit/ and stats/
     out = dict(name=name, ok=bool(fj.get("ok")), why=fj.get("why") or mj.get("why"), t_s=round(time.time() - t0, 1), steps_s=times,
                span_s=plan.get("span_s"), fps=plan.get("fps"), vessels=fj.get("vessels"), field_mm2=fj.get("field_mm2"),
-               peak_gb=max([fj.get("peak_gb") or 0.0]))
+               peak_gb=max([fj.get("peak_gb") or 0.0] + list(PEAKS.get(log, {}).values())))
     prev = J("burst.json"); prev_t = prev.get("steps_s", {}) if prev else {}
-    out["steps_s"] = dict(prev_t, **times)
+    out["steps_s"] = dict(prev_t, **times); out["step_peak_gb"] = dict(prev.get("step_peak_gb", {}) if prev else {}, **PEAKS.get(log, {}))
+    out["peak_gb"] = max([out["peak_gb"]] + list(out["step_peak_gb"].values()))
     json.dump(out, open(f"{d}/burst.json", "w"), indent=1, default=float)
     return out

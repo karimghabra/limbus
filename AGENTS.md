@@ -10,6 +10,10 @@ This file is the project's committed home for project-intrinsic agent knowledge:
 - Whole eye: `synth.eye.Eye(seed)` grows and solves every level of detail as one network (~2-3 min, 0.4 GB); pickle
   it for repeated renders, and use `Eye(seed, fine_region=...)` for a small sector in tests. Views, the browser page
   (`synth.eyeview`), seeded patients at the slit lamp (`synth.gaze`) and mapping (`synth.mapping`) all build on it.
+- Session vessel map: `python -m limbusmap SESSION_DIR` (limbusmap/README.md) runs each burst step by step in
+  subprocesses under memory caps (`limbusmap/burst.py`) and imports `notebooks/foundation.py` headless with two
+  textual edits (`limbusmap/foundation_headless.py`): renaming `SHOW_PREVIEWS` or `workers` there breaks it.
+  `python -m pytest limbusmap/tests` (the synthetic-session test takes ~15 min once, then reuses `_work/`).
 - Notebooks are marimo files; `marimo check notebooks/<name>.py` catches names defined in two cells.
 
 ## Maintaining this file

@@ -21,6 +21,9 @@ def main(argv=None):
     ap.add_argument("--threads", type=int, default=6, help="thread budget for the whole run (default 6)")
     ap.add_argument("--protocol", action="store_true", help="print the recording protocol for a map and stop")
     a = ap.parse_args(argv)
+    for st in (sys.stdout, sys.stderr):                          # a Windows console cannot print every character of the protocol
+        try: st.reconfigure(errors="replace")
+        except (AttributeError, ValueError): pass
     if a.protocol:
         print(protocol_text()); return 0
     if not a.session: ap.error("SESSION_DIR is needed (or --protocol)")
