@@ -1264,7 +1264,13 @@ class MapTab(QtWidgets.QWidget):
     def _job_done(self, job, code):
         if job is self.held:
             self.held = None
-            self.log.appendPlainText(f"--- the paused full map ended (code {code}): Build again to continue")
+            self.log.appendPlainText(f"--- the paused full map {'was cancelled' if code == -1 else f'ended (code {code})'}"
+                                     ": Build again to continue")
+            if self.job is None:
+                self.progress.setRange(0, 1)
+                self.progress.setValue(0)
+                self.progress.setFormat("cancelled: Build again to continue" if code == -1 else "stopped: see the log")
+            self._update_buttons()
             return
         if job is not self.job:
             return
@@ -1314,10 +1320,10 @@ class MapTab(QtWidgets.QWidget):
 
     def cancel(self):
         if self.held is not None:
-            job, self.held = self.held, None
-            job.cancel()
+            self.held.cancel()
         if self.job is not None:
             self.job.cancel()
+        self._update_buttons()
 
     def _poll(self):
         """keep a running job out of the camera's way, and start what waits"""

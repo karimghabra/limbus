@@ -407,6 +407,23 @@ def test_a_quick_map_goes_before_a_running_full_build(stand_in_tab):
     assert tab.job is None and StandInJob.started[-1] is quick
     assert buttons(tab) == (True, True, False)
 
+    # Cancel when only the held build is left (its quick map ended during a capture)
+    tab.build_full()
+    full = StandInJob.started[-1]
+    tab.request_quick(os.path.join(session, "burst_b"))
+    quick = StandInJob.started[-1]
+    main.recording = True
+    quick.finish(0)
+    tab._poll()
+    assert tab.job is None and full.held and buttons(tab) == (False, False, True)
+    tab.cancel()
+    assert full.cancelled and tab.idle()
+    assert buttons(tab) == (True, True, False)
+    assert tab.progress.format() == "cancelled: Build again to continue"
+    main.recording = False
+    tab._poll()
+    assert tab.job is None and StandInJob.started[-1] is quick
+
 
 def test_a_quick_map_right_after_a_capture_holds_the_build(stand_in_tab):
     """the recorder hands over the saved burst before the poll has woken the
