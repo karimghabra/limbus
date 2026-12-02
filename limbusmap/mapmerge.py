@@ -15,7 +15,8 @@ merge     Every map pixel belongs to the field in which it lies deepest inside t
 
 Usage: mosaic_merge.py OUT [--no-depth]        (reads OUT/reg.pkl and fields.pkl; writes depth.pkl, merged.pkl, merge.json)
 
-Ported from the virtual-exam large-area map prototype (mosaic_merge.py), unchanged apart from package imports."""
+Ported from the virtual-exam large-area map prototype (mosaic_merge.py), unchanged apart from package imports and
+owner_map rendering each field over its own bounding box."""
 import sys, os, json, pickle, argparse, time, math
 import numpy as np, cv2
 from scipy.spatial import cKDTree
@@ -141,8 +142,15 @@ def owner_map(fields, poses, Re, pad=30):
     best = np.zeros(shape, np.float32); owner = np.full(shape, -1, np.int16); cover = np.zeros(shape, np.uint8)
     for k, F in enumerate(fields):
         D = cv2.distanceTransform(np.pad(F["valid"], 1).astype(np.uint8), cv2.DIST_L2, 5)[1:-1, 1:-1]
-        d = M.render_to_map(F, D, poses[F["name"]], origin, shape, 1.0, Re=Re); v = M.render_to_map(F, F["valid"].astype(np.float32), poses[F["name"]], origin, shape, 1.0, Re=Re) > 0.99
-        d = np.where(v, d, 0); cover += v; mk = d > best; owner[mk] = k; best[mk] = d[mk]
+        # rendered over the field's own bounding box only (the whole map grid per field runs to GBs on a large session)
+        h, w = F["shape"]; t = np.linspace(0, 1, 9)
+        e = np.vstack([np.c_[t * w, np.zeros(9)], np.c_[t * w, np.full(9, h)], np.c_[np.zeros(9), t * h], np.c_[np.full(9, w), t * h]])
+        m = M.canvas_to_map(F, e, poses[F["name"]], 0.0, Re) - origin
+        x0, y0 = np.maximum(np.floor(m.min(0)).astype(int) - 2, 0); x1, y1 = np.minimum(np.ceil(m.max(0)).astype(int) + 3, (shape[1], shape[0]))
+        if x1 <= x0 or y1 <= y0: continue
+        o = origin + np.array([x0, y0], float); sub = (y1 - y0, x1 - x0)
+        d = M.render_to_map(F, D, poses[F["name"]], o, sub, 1.0, Re=Re); v = M.render_to_map(F, F["valid"].astype(np.float32), poses[F["name"]], o, sub, 1.0, Re=Re) > 0.99
+        d = np.where(v, d, 0); cover[y0:y1, x0:x1] += v; bs = best[y0:y1, x0:x1]; os_ = owner[y0:y1, x0:x1]; mk = d > bs; os_[mk] = k; bs[mk] = d[mk]
     return origin, shape, owner, cover
 
 
