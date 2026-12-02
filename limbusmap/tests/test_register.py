@@ -56,3 +56,21 @@ def test_joint_registration_and_islands(tmp_path):
     assert abs(info["area_mm2"] - true_area) / true_area < 0.05, (info, true_area)
     img_m, cover = SM.mosaic(fl, poses, origin, shape)
     assert cover.max() == 3 and np.isfinite(img_m).mean() > 0.5
+
+
+def test_field_without_fit_does_not_take_vessels_from_its_neighbour():
+    """A burst whose fit failed (or a quick field) has no vessels: in its overlap with a fitted burst the fitted
+    burst's vessels stay whole, and the map's area is the fitted burst's area only. Oracle: the one vessel is drawn
+    560 px long inside the fitted field and nothing else fits it, so the merged network holds all 560 px; a burst
+    without a fit owning the deeper half of the overlap would cut it to about 410 px."""
+    from limbusmap import mapmerge as MM
+    img = tissue(); w, h = 600, 400
+    offs = {"fitted": (100, 100), "no_fit": (400, 100)}
+    fields = [field(img, x, y, w, h, n) for n, (x, y) in offs.items()]
+    xs = np.arange(20.0, 581.0); fields[0]["V"] = [dict(id=0, path=np.column_stack([xs, np.full(len(xs), 200.0)]), r=np.full(len(xs), 3.0), d_um=20.0)]
+    poses = {n: np.array([(x + w / 2) * UM, (y + h / 2) * UM, 0.0]) for n, (x, y) in offs.items()}
+    Mg = MM.merge(fields, poses, M.RE_UM, log=lambda *a: None)
+    assert len(Mg["vessels"]) == 1 and Mg["vessels"][0]["length_px"] > 555, [v["length_px"] for v in Mg["vessels"]]
+    fitted_area = fields[0]["valid"].sum() * (UM / 1000) ** 2
+    assert abs(Mg["info"]["area_mm2"] - fitted_area) / fitted_area < 0.02, (Mg["info"]["area_mm2"], fitted_area)
+    assert Mg["cover"].max() == 2

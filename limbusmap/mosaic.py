@@ -1,4 +1,4 @@
-"""Large-area map from the fixations of one exam: geometry, loading, registration.
+"""Large-area map from the fixations of one exam: geometry and registration.
 
 Each fixation is a view of the globe with the camera's axis through one tissue point. With the surface unrolled
 around that point (arc lengths; the twin's own convention), a tissue point at offset u from the axis point and depth z
@@ -16,8 +16,8 @@ the axis (cx, cy) and the image rotation phi.
 
 The map is in tissue coordinates up to the unknown depth of the layer the registration locks on (see mosaic_run.py).
 
-Ported from the virtual-exam large-area map prototype (mosaic.py), unchanged."""
-import os, json, pickle, math
+Ported from the virtual-exam large-area map prototype (mosaic.py), without its virtual-exam loading and coarse placement."""
+import math
 import numpy as np, cv2
 from scipy.optimize import least_squares
 
@@ -66,32 +66,6 @@ def thin_band(F, wide_um=30.0, grow_px=4.0):
     return np.where(ok, F["band"], 0).astype(np.float32), ok
 
 
-def pose_matrix(cam, k, W, H):
-    r = float(cam["rotation_rad"][k]); c = np.array([W / 2, H / 2])
-    return r, c + np.array([cam["dx_px"][k], cam["dy_px"][k]])
-
-
-def load_field(pipe_b, bursts, name, entry=None, with_truth=True):
-    """One fixation's fitted field. name: exam_01 ...; entry: its record in exam.json."""
-    d = f"{pipe_b}/{name}"; m = np.load(d + "/field/maps.npz"); mj = json.load(open(d + "/merge.json")); fj = json.load(open(d + "/fit.json"))
-    man = json.load(open(f"{bursts}/burst_{name}/manifest.json"))["acquisition_requested"]; W, H = man["width"], man["height"]
-    oy, ox = mj["origin"]; valid = m["valid"].astype(bool)
-    F = dict(name=name, dir=d, od=m["mean_od"], valid=valid, mean8=m["mean8"], band=band(m["mean_od"], valid), shape=valid.shape, origin=(ox, oy), ref=int(mj["ref"]),
-             axis=np.array([W / 2 - ox, H / 2 - oy], float), raw_size=(W, H), fit=fj, merge=mj, entry=entry)
-    if fj.get("ok"):
-        F["V"] = pickle.load(open(d + "/fit/vessels.pkl", "rb")); F["R"] = pickle.load(open(d + "/fit/resolved.pkl", "rb"))
-    F["band_thin"], F["thin_ok"] = thin_band(F)
-    if entry is not None:
-        F["pose0"] = np.array([entry["target_um"][0], entry["target_um"][1], 0.0])          # what the operator knows: the target
-    if with_truth:
-        tdir = f"{bursts}/burst_{name}_truth"; cam = np.load(tdir + "/camera.npz"); st = json.load(open(f"{bursts}/burst_{name}/settings.json"))
-        phi, ax = pose_matrix(cam, F["ref"], W, H); fov = st["fov_um"]
-        F["true_axis"] = ax - np.array([ox, oy], float)
-        F["true_pose"] = np.array([0.5 * (fov[0] + fov[1]), 0.5 * (fov[2] + fov[3]), phi])     # tissue µm in the patient's own coordinates
-        F["truth_dir"] = tdir; F["cam"] = {k: cam[k] for k in ("dx_px", "dy_px", "rotation_rad", "focus_um", "blink_closure", "saccade_frames", "microsaccade_frames", "blink_start_frames")}
-    return F
-
-
 # ------------------------------------------------------------------------------------------ pairwise: coarse
 def render_to_map(F, img, pose, origin, shape, scale=1.0, z=0.0, Re=RE_UM, interp=cv2.INTER_LINEAR, border=0.0):
     """img (field canvas) resampled onto a map grid: map pixel (i, j) is the map point origin + (j, i) / scale."""
@@ -99,43 +73,6 @@ def render_to_map(F, img, pose, origin, shape, scale=1.0, z=0.0, Re=RE_UM, inter
     m = np.stack([origin[0] + jj / scale, origin[1] + ii / scale], -1)
     p = map_to_canvas(F, m, pose, z, Re).astype(np.float32)
     return cv2.remap(np.asarray(img, np.float32), p[..., 0], p[..., 1], interp, borderMode=cv2.BORDER_CONSTANT, borderValue=border)
-
-
-def masked_ncc(a, ma, b, mb, max_shift, min_px):
-    """Normalised correlation of b against a for every shift of b within +-max_shift (pixels), counting only pixels
-    where both have data. Returns the correlation surface (2 max_shift + 1 square; entry [dy + S, dx + S]: b moved by
-    (dx, dy)) and the overlap counts."""
-    S = int(max_shift); h, w = a.shape; fh, fw = cv2.getOptimalDFTSize(h + 2 * S), cv2.getOptimalDFTSize(w + 2 * S)
-    Fa = lambda x: np.fft.rfft2(x, (fh, fw)); A, MA = a * ma, ma.astype(np.float64); Bm, MB = b * mb, mb.astype(np.float64)
-    def xc(x, y):        # sum over pixels of x(p) y(p - d): correlation of x with y shifted by d
-        c = np.fft.irfft2(Fa(x) * np.conj(Fa(y)), (fh, fw))
-        c = np.roll(np.roll(c, S, 0), S, 1)[:2 * S + 1, :2 * S + 1]
-        return c
-    n = xc(MA, MB); sa = xc(A, MB); sb = xc(MA, Bm); sab = xc(A, Bm); saa = xc(A * A, MB); sbb = xc(MA, Bm * Bm)
-    n = np.maximum(n, 1e-9); va = saa - sa * sa / n; vb = sbb - sb * sb / n
-    cc = (sab - sa * sb / n) / np.sqrt(np.maximum(va * vb, 1e-18)); cc[n < min_px] = -1.0
-    return cc, n
-
-
-def coarse_place(F, placed, poses, origin, shape, scale=0.25, max_shift_px=220, angles=np.arange(-3.5, 3.51, 0.5), Re=RE_UM):
-    """Pose of field F against the fields already placed: its target as the start, then the image rotation and the
-    shift of its axis point that best match the placed fields' vessel-scale structure (masked correlation at
-    quarter scale). Returns pose, dict(cc, shift_px, angle_deg)."""
-    ref = np.zeros(shape, np.float32); rm = np.zeros(shape, np.float32)
-    for G in placed:
-        r = render_to_map(G, G["band"], poses[G["name"]], origin, shape, scale, Re=Re); m = render_to_map(G, G["valid"].astype(np.float32), poses[G["name"]], origin, shape, scale, Re=Re) > 0.99
-        ref += np.where(m, r, 0); rm += m
-    ref = np.where(rm > 0, ref / np.maximum(rm, 1), 0); rmask = rm > 0
-    best = (-2.0, 0, 0, 0.0); S = int(round(max_shift_px * scale))
-    for ang in angles:
-        pose = F["pose0"] + np.array([0, 0, math.radians(ang)])
-        b = render_to_map(F, F["band"], pose, origin, shape, scale, Re=Re); mb = render_to_map(F, F["valid"].astype(np.float32), pose, origin, shape, scale, Re=Re) > 0.99
-        cc, n = masked_ncc(ref, rmask, b, mb, S, min_px=1500)
-        iy, ix = np.unravel_index(int(np.argmax(cc)), cc.shape)
-        if cc[iy, ix] > best[0]: best = (float(cc[iy, ix]), ix - S, iy - S, float(ang))
-    c, dx, dy, ang = best
-    pose = F["pose0"] + np.array([dx / scale * UM, dy / scale * UM, math.radians(ang)])
-    return pose, dict(cc=c, shift_px=[dx / scale, dy / scale], angle_deg=ang)
 
 
 # ------------------------------------------------------------------------------------------ pairwise: tie blocks

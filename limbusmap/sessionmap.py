@@ -1,7 +1,7 @@
 """The map of a session: mosaic of the bursts' stabilised means, the merged network drawn on it, the per-vessel and
 per-stretch tables, the coverage map and the statistics page.
 
-    merge      mapmerge.merge: every map pixel belongs to the burst in which it lies deepest inside the fitted area;
+    merge      mapmerge.merge: every map pixel belongs to the fitted burst in which it lies deepest inside the fitted area;
                each burst's vessels are cut to its own pixels and joined across the seams
     mosaic     each burst's stabilised mean (contrast-normalised) resampled into the map and blended with feathered
                weights
@@ -57,7 +57,7 @@ def map_heading(F, pose, heading_deg):
 # ------------------------------------------------------------------------------------------------- merge + tables
 def build(fields, poses, Re=M.RE_UM, log=print):
     """merged network of one island and its tables"""
-    Mg = MM.merge(fields, poses, {}, Re, use_depth=False, log=log)
+    Mg = MM.merge(fields, poses, Re, log=log)
     FF = {F["name"]: F for F in fields}; rows_by = {F["name"]: stats_rows(F) for F in fields}
     stretches = []
     for p in Mg["pieces"]:
@@ -383,7 +383,7 @@ def write_island(fields, poses, B, out, title, Re=M.RE_UM, newest=None, log=prin
                                                          direction_deg="flow direction on the map, degrees counter-clockwise from +x (map y down)", whole="the burst's whole vessel (not cut at a seam)",
                                                          speed_conf="direction confidence of the speed estimate", speed_se_um_s="bootstrap standard error over 1 s blocks")),
               open(os.path.join(out, "columns.json"), "w"), indent=1)
-    netn = network_numbers(B, cinfo["area_mm2"]); netn.update(gap_mm2=cinfo["gap_mm2"], seen_twice_mm2=cinfo["seen_twice_mm2"], bursts=[F["name"] for F in fields])
+    netn = network_numbers(B, Mg["info"]["area_mm2"]); netn.update(gap_mm2=cinfo["gap_mm2"], seen_twice_mm2=cinfo["seen_twice_mm2"], bursts=[F["name"] for F in fields])
     dashboard(B, netn, os.path.join(out, "dashboard.png"), title, cover_img=cov)
     f = lambda v, fmt: "-" if v is None or (isinstance(v, float) and not np.isfinite(v)) else fmt.format(v)
     heads = "".join(f'<div><div class="k">{k}</div><div class="v">{v}</div></div>' for k, v in (
