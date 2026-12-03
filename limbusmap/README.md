@@ -41,7 +41,7 @@ continuity, thin cut, speed) as vector layers. `steps/steps.json` lists them in 
 explanation, its key parameters and its numbers; `limbusmap/steps.py` writes them, and the recorder's Analysis tab
 shows them. Give it on the first run: the preprocessing steps need the stabilised frames, which are deleted once a
 burst is through. `--no-map` processes the bursts only (no map, no `session.json`; the recorder's Find vessels uses
-it), and `--redo` deletes the named bursts' earlier outputs first.
+it), and `--redo` deletes the named bursts' earlier outputs first (a burst that had a playback gets a new one).
 
 Pixel scale: 3.26 µm per pixel (the ruler measurement in `docs/synthetic_conjunctiva_anatomy.md` §1.3).
 

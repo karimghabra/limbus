@@ -172,7 +172,7 @@ The **Map** tab works on the current session, or on any folder of bursts
 burst's annotated playback* on the first build to get the playbacks), with
 its log, progress and **Cancel**; a cancelled build continues where it
 stopped next time. A quick map after a burst does not wait for a running
-build: the build is paused for it and then continues. The output goes
+build or Find vessels: it is paused for it and then continues. The output goes
 to `SESSION/limbusmap/`, and **map.html**, **Dashboard** and **Output folder** open it outside the app. The viewer
 shows the map at full resolution: wheel to zoom, drag to pan, double-click to
 fit, with the network and the coverage as layers. Click a vessel (or pick it
@@ -255,7 +255,8 @@ flow direction are measured.
 - **Find vessels** runs it in a separate process through the Map tab's
   queue (one analysis at a time), at the lowest priority and paused while
   the camera captures; **Cancel** stops it, **Re-run** starts again from the
-  frames. It needs the analysis environment of the Map tab
+  frames after asking (a burst that had an annotated playback gets a new
+  one). It needs the analysis environment of the Map tab
   (`requirements-limbusmap.txt`) and works on the recorder's `burst_`
   folders. Results go to `limbusmap/bursts/<burst>/` beside the burst.
 - The **Vessel network** view shows the network on limbusmap's stabilised
@@ -288,12 +289,11 @@ direction of each vessel.
   **Previous**/**Next**, the step list, or PgUp/PgDn. Each step has a
   one-line explanation, its key parameters and its numbers.
 - The view keeps its zoom and position from step to step, so one place can
-  be followed through the processing; **Compare with** puts a second step
-  beside it, moving with it. Each layer of a step switches on and off;
+  be followed through the processing. Each layer of a step switches on and off;
   **Final network** draws the finished network over any step.
 - The steps are kept when limbusmap runs with `--keep-steps` (Find vessels
   always does; the Map tab's full build does when **keep every step for the
-  Analysis tab** is ticked). A burst processed without them shows
+  Analysis tab** is ticked; it is off by default). A burst processed without them shows
   **Process with steps**, which runs it again with them.
 
 ## Analysis on another computer

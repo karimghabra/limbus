@@ -1056,10 +1056,6 @@ def find_and_page(rv, mt, at):
     t1_, c1, _ = at.view.state()
     check(abs(t1_.m11() - t0_.m11()) < 1e-9 and abs(c1.x() - c0.x()) < 2 and abs(c1.y() - c0.y()) < 2,
           "paging keeps the zoom and the place")
-    at.compare.setCurrentIndex(at.compare.findData(13))
-    at._show_compare()
-    pump(0.3)
-    check(at.view2.isVisible() and abs(at.view2.zoom() - at.view.zoom()) < 1e-9, "a second step beside it, in step")
     shot(win, "analysis_steps")
 
 

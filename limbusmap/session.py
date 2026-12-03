@@ -118,9 +118,11 @@ def _process_bursts(session, out, names, video, keep, log, keep_steps=False, red
     res = []
     for i, d in enumerate(dirs):
         n = short(d); log(f"[{i + 1}/{len(dirs)}] {n}"); bd = os.path.join(out, "bursts", n)
+        vid = video
         if redo and os.path.isdir(bd):
+            vid = video or os.path.exists(os.path.join(bd, "video.json"))      # a playback it had is made again
             log(f"  {n}: processed again from its frames (its earlier outputs are deleted)"); shutil.rmtree(bd, ignore_errors=True)
-        try: r = BU.process(d, bd, video=video, keep=keep, log_fn=log, keep_steps=keep_steps)
+        try: r = BU.process(d, bd, video=vid, keep=keep, log_fn=log, keep_steps=keep_steps)
         except Exception as e: r = dict(name=n, ok=False, why=f"{type(e).__name__}: {e}")
         res.append(r)
         log(f"  {n}: {('ok' + (' (WARNING: ' + r['warning'] + ')' if r.get('warning') else '')) if r.get('ok') else 'NOT USED: ' + str(r.get('why'))} ({r.get('t_s', 0) / 60:.1f} min this run" + (f", {r.get('vessels')} vessels" if r.get("vessels") else "") + ")")

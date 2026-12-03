@@ -89,14 +89,28 @@ def test_a_burst_fitted_without_its_steps_says_so(tmp_path):
     assert len(man["steps"]) == len(ST.IDS) and all(e.get("missing") for e in man["steps"])
 
 
+def test_a_fit_that_stopped_says_why_its_later_stages_are_missing(tmp_path):
+    """a fit that raised still saves the stages it reached; the rest say why, not that the steps were not kept"""
+    d = str(tmp_path)
+    os.makedirs(os.path.join(d, "field"))
+    od, vz, valid = SF.field()
+    np.savez_compressed(os.path.join(d, "field", "maps.npz"), mean_od=od, residual_var_z=vz, valid=valid, mean8=np.full(od.shape, 128, np.uint8))
+    ST.Recorder(d).save("RuntimeError: the fit found no vessel")
+    man = json.load(open(os.path.join(d, "steps", "steps.json")))
+    fit_steps = [e for e in man["steps"] if e["id"] in ("skeleton", "thin", "speed")]
+    assert len(fit_steps) == 3 and all("the fit found no vessel" in e["missing"] and e["missing"] != ST.MISSING_FIT for e in fit_steps)
+    assert [e["id"] for e in man["steps"]] == ST.IDS
+
+
 def test_the_command_line_runs_bursts_alone_with_their_steps(monkeypatch, tmp_path):
     """--no-map --keep-steps hands keep_steps to every burst and writes no map and no session.json; --redo first
     deletes the burst's earlier outputs"""
     from limbusmap import __main__ as M, burst as BU
     sess = tmp_path / "s"; (sess / "burst_a").mkdir(parents=True); (sess / "burst_a" / "frame_000000.tif").write_bytes(b"x")
-    out = tmp_path / "o"; old = out / "bursts" / "a"; old.mkdir(parents=True); (old / "stale.txt").write_text("x")
+    out = tmp_path / "o"; old = out / "bursts" / "a"; old.mkdir(parents=True); (old / "stale.txt").write_text("x"); (old / "video.json").write_text("{}")
     calls = []
     monkeypatch.setattr(BU, "process", lambda burst_dir, d, **kw: calls.append((burst_dir, d, kw, os.path.exists(os.path.join(d, "stale.txt")))) or dict(name="a", ok=True, vessels=3))
     assert M.main([str(sess), "-o", str(out), "--bursts", "a", "--no-map", "--keep-steps", "--redo"]) == 0
     assert len(calls) == 1 and calls[0][2]["keep_steps"] is True and calls[0][3] is False
+    assert calls[0][2]["video"] is True                      # the playback it had is made again, not lost
     assert not (out / "session.json").exists() and not (out / "map").exists()

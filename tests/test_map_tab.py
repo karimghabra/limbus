@@ -425,6 +425,30 @@ def test_a_quick_map_goes_before_a_running_full_build(stand_in_tab):
     assert tab.job is None and StandInJob.started[-1] is quick
 
 
+def test_a_quick_map_goes_before_a_running_bursts_job(stand_in_tab):
+    """Find vessels / Process with steps (a bursts job: up to an hour) is held for a quick map, like a full build"""
+    tab, main, session, clock, tree = stand_in_tab
+    done = []
+    tab.bursts_done.connect(lambda folder, names, code: done.append((names, code)))
+    tab.request_bursts(session, ["a"])
+    bursts = StandInJob.started[-1]
+    assert bursts.kind == "bursts"
+    tab.request_quick(os.path.join(session, "burst_b"))
+    quick = StandInJob.started[-1]
+    assert quick.kind == "quick" and bursts.held and bursts.suspended and not bursts.cancelled
+    assert tab.bursts_state(session, "a") == "running"
+    quick.finish(0)
+    assert tab.job is bursts and not bursts.suspended and not bursts.cancelled and done == []
+
+    # cancelled while held: it stops, and the tabs that asked for it hear so
+    tab.request_quick(os.path.join(session, "burst_b"))
+    quick = StandInJob.started[-1]
+    assert bursts.held and tab.job is quick
+    tab.cancel_bursts(session, "a")
+    assert bursts.cancelled and tab.held is None and done == [(["a"], -1)]
+    assert tab.bursts_state(session, "a") is None and tab.job is quick
+
+
 def test_a_quick_map_right_after_a_capture_holds_the_build(stand_in_tab):
     """the recorder hands over the saved burst before the poll has woken the
     build from its pause for the capture (camera_recorder.py)"""

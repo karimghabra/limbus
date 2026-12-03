@@ -863,7 +863,7 @@ class MapTab(QtWidgets.QWidget):
         self.env = "checking"           # "checking" | None (ready) | (what, fix)
         self.job = None
         self.pending_quick = None       # the newest burst waiting for a quick map
-        self.held = None                # a full build suspended while a quick map runs
+        self.held = None                # a full build or bursts job suspended while a quick map runs
         self.pending_bursts = []        # (folder, [burst names], redo) waiting to be processed with their steps
         self.folder = None              # the session folder the tab shows
         self.data = None                # what is loaded in the viewer
@@ -972,7 +972,7 @@ class MapTab(QtWidgets.QWidget):
         self.steps_check = QtWidgets.QCheckBox("keep every step for the Analysis tab")
         self.steps_check.setToolTip("limbusmap --keep-steps: each burst's intermediate fields and graphs\n"
                                     "(about 10-40 MB per burst), shown step by step on the Analysis tab")
-        self.steps_check.setChecked(settings().value("map/keep_steps", True, type=bool))
+        self.steps_check.setChecked(settings().value("map/keep_steps", False, type=bool))
         self.steps_check.toggled.connect(lambda on: settings().setValue("map/keep_steps", on))
         lay.addWidget(self.steps_check)
         row = QtWidgets.QHBoxLayout()
@@ -1207,14 +1207,14 @@ class MapTab(QtWidgets.QWidget):
     def _start_next(self):
         if self.env is not None or self.capturing():
             return
-        if self.job is not None and self.pending_quick and self.job.kind == "full" and self.held is None:
+        if self.job is not None and self.pending_quick and self.job.kind in ("full", "bursts") and self.held is None:
             job = self.job
             job.hold(True)
             if job.held:
                 self._capture_pause(False)
                 job.format_before_hold = self.progress.format()
                 self.held, self.job = job, None
-                self.log.appendPlainText(f"--- {datetime.now():%H:%M:%S} the full map is paused for the quick map "
+                self.log.appendPlainText(f"--- {datetime.now():%H:%M:%S} the {job_words(job)} is paused for the quick map "
                                          "and continues afterwards")
         if self.job is not None:
             return
@@ -1227,10 +1227,11 @@ class MapTab(QtWidgets.QWidget):
             self._start_bursts(*self.pending_bursts.pop(0))
         elif self.held is not None:
             job, self.held = self.held, None
-            self._show_folder(job.args[0])
+            if job.kind == "full":
+                self._show_folder(job.args[0])
             self.job = job
             job.hold(False)
-            self.log.appendPlainText(f"--- {datetime.now():%H:%M:%S} the full map continues after the quick map")
+            self.log.appendPlainText(f"--- {datetime.now():%H:%M:%S} the {job_words(job)} continues after the quick map")
             self.progress.setRange(0, 0)
             self.progress.setFormat(job.format_before_hold)
             self._update_buttons()
@@ -1261,8 +1262,7 @@ class MapTab(QtWidgets.QWidget):
     def bursts_state(self, folder, name):
         """'running', 'waiting' or None for a burst of `folder`"""
         key = os.path.normcase(os.path.abspath(folder))
-        j = self.job
-        if j is not None and j.kind == "bursts" and os.path.normcase(j.folder) == key and name in j.names:
+        if self._bursts_job(key, name) is not None:
             return "running"
         if any(os.path.normcase(f) == key and name in n for f, n, _ in self.pending_bursts):
             return "waiting"
@@ -1274,9 +1274,17 @@ class MapTab(QtWidgets.QWidget):
         self.pending_bursts = [p for p in self.pending_bursts if not (os.path.normcase(p[0]) == key and name in p[1])]
         if len(self.pending_bursts) != before:
             self.bursts_done.emit(folder, [name], -1)
-        if self.bursts_state(folder, name) == "running":
-            self.job.cancel()
+        job = self._bursts_job(key, name)
+        if job is not None:
+            job.cancel()
         self._update_buttons()
+
+    def _bursts_job(self, key, name):
+        """the bursts job, running or held for a quick map, that processes `name` of the folder `key`"""
+        for j in (self.job, self.held):
+            if j is not None and j.kind == "bursts" and os.path.normcase(j.folder) == key and name in j.names:
+                return j
+        return None
 
     def _start_bursts(self, folder, names, redo):
         out = os.path.join(folder, "limbusmap")
@@ -1306,7 +1314,7 @@ class MapTab(QtWidgets.QWidget):
             self.progress.setRange(0, 0)
             self.progress.setFormat(f"quick map of {burst}…")
             self.session_box.show_result(f"Quick map of {burst}: running…" + (
-                " The full map is paused for it and continues afterwards." if self.held else ""), INFO)
+                f" The {job_words(self.held)} is paused for it and continues afterwards." if self.held else ""), INFO)
         else:
             self.progress.setRange(0, max(len(self._burst_dirs()), 1))
             self.progress.setValue(0)
@@ -1333,9 +1341,13 @@ class MapTab(QtWidgets.QWidget):
     def _job_done(self, job, code):
         if job is self.held:
             self.held = None
-            self.log.appendPlainText(f"--- the paused full map {'was cancelled' if code == -1 else f'ended (code {code})'}"
-                                     ": Build again to continue")
-            if self.job is None:
+            if job.kind == "bursts":
+                self.log.appendPlainText(f"--- the paused {job_words(job)} {'was cancelled' if code == -1 else f'ended (code {code})'}")
+                self.bursts_done.emit(job.folder, job.names, int(code))
+            else:
+                self.log.appendPlainText(f"--- the paused full map {'was cancelled' if code == -1 else f'ended (code {code})'}"
+                                         ": Build again to continue")
+            if self.job is None and job.kind == "full":
                 self.progress.setRange(0, 1)
                 self.progress.setValue(0)
                 self.progress.setFormat("cancelled: Build again to continue" if code == -1 else "stopped: see the log")
@@ -1855,6 +1867,10 @@ class MapTab(QtWidgets.QWidget):
                 open_path(os.path.join(d, name))
         elif self.out_dir() and os.path.isdir(self.out_dir()):
             open_path(self.out_dir())
+
+
+def job_words(job):
+    return "full map" if job.kind == "full" else f"processing of {', '.join(job.names)}"
 
 
 def direction_words(deg):

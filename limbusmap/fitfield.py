@@ -139,7 +139,7 @@ def main():
     except Exception as e:
         out["why"] = f"{type(e).__name__}: {e}"; out["trace"] = traceback.format_exc()[-2500:]
     if rec is not None:
-        try: rec.save(); out["steps"] = True
+        try: rec.save(None if out["ok"] else out.get("why")); out["steps"] = True
         except Exception as e: out["steps_why"] = f"{type(e).__name__}: {e}"
     out["skeleton"] = dict(BUSY); out["t_s"] = time.time() - t0; out["peak_gb"] = peak_gb()
     json.dump(out, open(d + "/fit.json", "w"), indent=1, default=float)

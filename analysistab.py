@@ -32,7 +32,7 @@ from PyQt5 import QtCore, QtGui, QtWidgets
 import maptab
 from maptab import UM_PER_PX, read_json, read_csv, num, truthy, fmt, short, open_path, MapView
 
-D_CLASSES = (("measured", 30.0), ("provisional", 20.0), ("unresolved", 0.0))      # limbusmap/sessionmap.py
+MEASURED_UM, RESOLVED_UM = 30.0, 20.0         # limbusmap/vstats.py
 CLASS_COL = {"measured": "#257de0", "provisional": "#f47230", "unresolved": "#00b894", "unknown": "#a8a8a8"}   # limbusmap/vfig.py
 CLASS_WIDTH = {"measured": 3.2, "provisional": 2.3, "unresolved": 1.5, "unknown": 1.2}
 CLASS_TEXT = {"measured": "30 µm and up (fitted width)", "provisional": "20-30 µm (fitted width)",
@@ -52,13 +52,12 @@ MAP_STEPS = [
 ]
 
 
-def d_class(d):
+def d_class(d, src=""):
+    """limbusmap/vstats.py's class: a diameter from contrast is unresolved whatever its value"""
     if not np.isfinite(d):
         return "unknown"
-    for c, lo in D_CLASSES:
-        if d >= lo:
-            return c
-    return "unresolved"
+    src = src or ("width" if d > RESOLVED_UM else "contrast")
+    return "unresolved" if src != "width" else "measured" if d >= MEASURED_UM else "provisional"
 
 
 def _plasma():
@@ -82,6 +81,15 @@ def burst_out(burst_dir):
     a Map-tab session holds it: <folder of the burst>/limbusmap/bursts/<name>"""
     burst_dir = os.path.abspath(burst_dir)
     return os.path.join(os.path.dirname(burst_dir), "limbusmap", "bursts", short(burst_dir))
+
+
+def confirm_redo(parent, name):
+    """asked before limbusmap --redo replaces a burst's results"""
+    return QtWidgets.QMessageBox.question(
+        parent, "Process again",
+        f"Process {name} again from its frames, with every step kept?\nIts earlier results are replaced, and its "
+        "annotated playback is made again if it had one (a map that uses it shows the new ones once it is built "
+        "again).") == QtWidgets.QMessageBox.Yes
 
 
 # ---- a burst's network -----------------------------------------------------------
@@ -122,7 +130,10 @@ class BurstNetwork:
                 speed = abs(signed) * UM_PER_PX * self.fps if rep and np.isfinite(signed) else float("nan")
                 d_um = num(v.get("d_um"))
             sign = (1 if signed > 0 else -1 if signed < 0 else 0) if rep and np.isfinite(signed) else 0
-            self.vessels.append(dict(id=int(v["id"]), P=P, speed=speed, sign=sign, d_um=d_um, d_class=d_class(d_um)))
+            cls = r.get("d_class") if r is not None and np.isfinite(d_um) else None
+            if cls not in CLASS_COL:
+                cls = d_class(d_um, v.get("d_from") or "")
+            self.vessels.append(dict(id=int(v["id"]), P=P, speed=speed, sign=sign, d_um=d_um, d_class=cls))
         self.nodes = [n for n in j.get("nodes", []) if n.get("kind") in NODE_STYLE]
         sp = np.array([v["speed"] for v in self.vessels], float)
         sp = sp[np.isfinite(sp)]
@@ -336,40 +347,29 @@ def swatch(colour, kind, w=22, h=14):
 
 class StepView(MapView):
     """The Map tab's viewer (wheel to zoom about the pointer, drag to pan,
-    double-click to fit) that says when its view moves, so that other views
-    can follow it."""
-    moved = QtCore.pyqtSignal()
+    double-click to fit) that keeps its view from one step to the next."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._quiet = False
         self.auto = True        # fitted, and refitted when resized, until zoomed or panned
 
     def scrollContentsBy(self, dx, dy):
         super().scrollContentsBy(dx, dy)
-        if not self._quiet:
-            if self._press is not None:         # dragged by hand
-                self.auto = False
-            self.moved.emit()
+        if self._press is not None:         # dragged by hand
+            self.auto = False
 
     def wheelEvent(self, event):
         self.auto = False
         super().wheelEvent(event)
-        if not self._quiet:
-            self.moved.emit()
 
     def zoom_by(self, f):
         """zoom about the centre, as the wheel does about the pointer"""
         self.auto = False
         self.scale(f, f)
-        if not self._quiet:
-            self.moved.emit()
 
     def fit(self):
         super().fit()
         self.auto = True
-        if not self._quiet:
-            self.moved.emit()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -387,7 +387,6 @@ class StepView(MapView):
     def set_state(self, st):
         if st is None:
             return
-        self._quiet = True
         if st[2]:
             self.fit()
         else:
@@ -395,10 +394,6 @@ class StepView(MapView):
             self.centerOn(st[1])
             self._fitted = True
             self.auto = False
-        self._quiet = False
-
-    def follow(self, other):
-        self.set_state(other.state())
 
     def lock_extent(self):
         """the scene is the base layer's extent: symbols drawn at a fixed screen size reach far beyond their points
@@ -612,11 +607,6 @@ class AnalysisTab(QtWidgets.QWidget):
         self.opacity.valueChanged.connect(self._opacity_changed)
         bar.addWidget(self.opacity)
         bar.addStretch(1)
-        bar.addWidget(QtWidgets.QLabel("Compare with"))
-        self.compare = QtWidgets.QComboBox()
-        self.compare.setMinimumWidth(170)
-        self.compare.activated.connect(lambda _i: self._show_compare())
-        bar.addWidget(self.compare)
         fit = QtWidgets.QPushButton("Fit")
         fit.clicked.connect(self._fit)
         bar.addWidget(fit)
@@ -624,16 +614,8 @@ class AnalysisTab(QtWidgets.QWidget):
         self.layer_bar = QtWidgets.QHBoxLayout()
         self.layer_bar.setContentsMargins(0, 0, 0, 0)
         ml.addLayout(self.layer_bar)
-        views = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
-        self.views = views
         self.view = StepView()
-        self.view2 = StepView()
-        self.view.moved.connect(lambda: self._follow(self.view, self.view2))
-        self.view2.moved.connect(lambda: self._follow(self.view2, self.view))
-        views.addWidget(self.view)
-        views.addWidget(self.view2)
-        self.view2.hide()
-        ml.addWidget(views, 1)
+        ml.addWidget(self.view, 1)
         self.legend = QtWidgets.QGridLayout()
         self.legend.setContentsMargins(0, 0, 0, 0)
         self.legend.setHorizontalSpacing(4)
@@ -755,9 +737,6 @@ class AnalysisTab(QtWidgets.QWidget):
     def _fill_steps(self):
         self.step_list.blockSignals(True)
         self.step_list.clear()
-        self.compare.blockSignals(True)
-        self.compare.clear()
-        self.compare.addItem("nothing", None)
         self.rows = []
         g = self.gallery
         group = None
@@ -778,10 +757,7 @@ class AnalysisTab(QtWidgets.QWidget):
                     it.setForeground(QtGui.QBrush(QtGui.QColor("#999999")))
                 self.step_list.addItem(it)
                 self.rows.append(k)
-                self.compare.addItem(f"{k + 1}. {e.get('title')}", k)
         self.step_list.blockSignals(False)
-        self.compare.blockSignals(False)
-        self.view2.hide()
         self.field_state = None
         if g is not None and g.steps:
             self.index = min(self.index, len(g.steps) - 1)
@@ -848,7 +824,6 @@ class AnalysisTab(QtWidgets.QWidget):
             stats.update(dict(g.network.summary()))
         self._fill_form(self.stats, stats)
         self._fill_links()
-        self._show_compare()
         self._update_buttons()
 
     def _space(self, k):
@@ -983,32 +958,8 @@ class AnalysisTab(QtWidgets.QWidget):
             self.legend.setColumnStretch(c, 0)
         self.legend.setColumnStretch(8, 1)
 
-    # ---- compare ----
-    def _show_compare(self):
-        k = self.compare.currentData()
-        g = self.gallery
-        if k is None or g is None or not (0 <= k < len(g.steps)):
-            self.view2.hide()
-            return
-        if not self.view2.isVisible():
-            self.view2.show()
-            w = max(self.views.width(), 2)
-            self.views.setSizes([w // 2, w - w // 2])
-        self._draw(self.view2, g.steps[k])
-        if self._space(k) == "field" and self._space(self.index) == "field":
-            self.view2.follow(self.view)
-        else:
-            self.view2._fitted = False
-            self.view2.fit()
-
     def _fit(self):
         self.view.fit()
-        if self.view2.isVisible():
-            self.view2.fit()
-
-    def _follow(self, src, dst):
-        if dst.isVisible() and self._space(self.index) == "field" and self._space(self.compare.currentData() if self.compare.currentData() is not None else -1) == "field":
-            dst.follow(src)
 
     # ---- the side panel ----
     @staticmethod
@@ -1065,14 +1016,12 @@ class AnalysisTab(QtWidgets.QWidget):
         t = self._process_target()
         if mt is None or t is None:
             return
-        if self.waiting == t:
-            mt.cancel_bursts(*t)
+        if self.waiting is not None:
+            if self.waiting == t:
+                mt.cancel_bursts(*t)
             return
         redo = os.path.isfile(os.path.join(self.gallery.folder, "plan.json"))
-        if redo and QtWidgets.QMessageBox.question(
-                self, "Process again",
-                f"Process {t[1]} again from its frames, with every step kept?\nIts earlier results are replaced "
-                "(a map that uses it shows the new ones once it is built again).") != QtWidgets.QMessageBox.Yes:
+        if redo and not confirm_redo(self, t[1]):
             return
         self.waiting = t
         self.log.clear()
@@ -1100,12 +1049,12 @@ class AnalysisTab(QtWidgets.QWidget):
         self.next_btn.setEnabled(n > 0 and self.index < n - 1)
         t = self._process_target()
         mt = getattr(self.main, "map_tab", None)
-        if self.waiting:
+        if self.waiting is not None and self.waiting == t:
             self.process_btn.setText("Cancel")
             self.process_btn.setEnabled(True)
         else:
             self.process_btn.setText("Process with steps")
-            self.process_btn.setEnabled(t is not None and mt is not None and mt.env is None)
+            self.process_btn.setEnabled(self.waiting is None and t is not None and mt is not None and mt.env is None)
             if mt is not None and mt.env not in (None, "checking"):
                 self.process_btn.setToolTip("The vessel map's packages are missing: see the Map tab.")
         has_net = g is not None and g.network is not None

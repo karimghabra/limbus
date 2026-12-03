@@ -20,7 +20,7 @@ def main(argv=None):
     ap.add_argument("--keep", action="store_true", help="keep the large intermediate files (raw frames, patches)")
     ap.add_argument("--keep-steps", action="store_true", help="also keep every intermediate field and graph of each burst's processing, for a look (OUT/bursts/<burst>/steps/)")
     ap.add_argument("--no-map", action="store_true", help="process the bursts only (each one's network and statistics), without registering them into a map")
-    ap.add_argument("--redo", action="store_true", help="process the chosen bursts again from their frames (their earlier outputs are deleted first)")
+    ap.add_argument("--redo", action="store_true", help="process the chosen bursts again from their frames (their earlier outputs are deleted first; a playback one had is made again)")
     ap.add_argument("--threads", type=int, default=6, help="thread budget for the whole run (default 6)")
     ap.add_argument("--protocol", action="store_true", help="print the recording protocol for a map and stop")
     a = ap.parse_args(argv)

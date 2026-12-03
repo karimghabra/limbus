@@ -193,12 +193,12 @@ def write_manifest(d):
     try:
         with np.load(os.path.join(d, "field", "maps.npz")) as m: canvas = list(m["valid"].shape)
     except Exception: pass
-    steps = []
+    stopped = parts.pop("_stopped", None); steps = []
     for sid in IDS:
         if sid in parts: steps.append(parts[sid])
         else:
             pre = sid in ("raw", "stabilised", "timeline", "mean_od", "residual_var")
-            steps.append(entry(sid, missing=MISSING_PRE if pre else MISSING_FIT))
+            steps.append(entry(sid, missing=MISSING_PRE if pre else f"not made: the fit stopped before this step ({stopped})" if stopped else MISSING_FIT))
     name = os.path.basename(os.path.normpath(d))
     out = dict(version=VERSION, burst=name, canvas=canvas, um_per_px=UM, background="mean.jpg" if os.path.exists(os.path.join(sd, "mean.jpg")) else None, steps=steps)
     tmp = os.path.join(sd, "steps.json.tmp")
@@ -462,8 +462,9 @@ class Recorder:
                                 stats={"vessels": len(V), "with a reportable speed": len(rep), "median speed (µm/s)": round(float(np.median(sp))) if sp else None,
                                        "speeds": "the per-vessel statistics' corrected estimator where they exist (stats/vessels.csv), else the fit's lag search"})
 
-    def save(self):
-        _part(self.d, "fit", self.E)
+    def save(self, why=None):
+        """why: the fit stopped before its later stages, for what they show instead"""
+        _part(self.d, "fit", dict(self.E, _stopped=why) if why else self.E)
 
 
 # ------------------------------------------------------------------------------------------------ the network

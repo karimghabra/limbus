@@ -3443,6 +3443,8 @@ class ReviewTab(QtWidgets.QWidget):
             mt.cancel_bursts(folder, name)
             return
         redo = os.path.isfile(os.path.join(out, "fit.json"))      # a finished run: from its frames again
+        if redo and not analysistab.confirm_redo(self, name):
+            return
         self._net_job = (folder, name)
         self.job_log.clear()
         self.job_log.setVisible(True)

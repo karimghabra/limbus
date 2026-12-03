@@ -144,16 +144,6 @@ def test_the_gallery_pages_through_every_step_in_one_view(app, recordings):
     t2, c2, _ = tab.view.state()
     assert abs(t2.m11() - t0.m11()) < 1e-9 and abs(c2.x() - c0.x()) < 1.5
 
-    # a second step beside it moves with it
-    tab.compare.setCurrentIndex(tab.compare.findData(ST.IDS.index("skeleton")))
-    tab._show_compare()
-    pump(app, 0.1)
-    assert tab.view2.isVisible()
-    tab.view.zoom_by(1.25)
-    assert abs(tab.view2.zoom() - tab.view.zoom()) < 1e-9
-    a, b = tab.view.state()[1], tab.view2.state()[1]
-    assert abs(a.x() - b.x()) < 2 and abs(a.y() - b.y()) < 2
-
     # layers switch on and off; the final network goes over any step
     key = "img0"
     tab.checks[key].setChecked(False)
@@ -173,11 +163,12 @@ def test_a_burst_without_its_steps_and_a_map(app, recordings, monkeypatch, tmp_p
     rec, burst, out = recordings
     # a session folder holding a burst processed without its steps, and a map
     sess = tmp_path / "patient"
-    (sess / "burst_y").mkdir(parents=True)
-    y = sess / "limbusmap" / "bursts" / "y"
-    y.mkdir(parents=True)
-    (y / "plan.json").write_text("{}")
-    (y / "fit.json").write_text(json.dumps(dict(ok=True, vessels=3)))
+    for n in ("y", "z"):
+        (sess / f"burst_{n}").mkdir(parents=True)
+        b = sess / "limbusmap" / "bursts" / n
+        b.mkdir(parents=True)
+        (b / "plan.json").write_text("{}")
+        (b / "fit.json").write_text(json.dumps(dict(ok=True, vessels=3)))
     m = sess / "limbusmap" / "map"
     m.mkdir()
     for f in ("map_mosaic.jpg", "map_network.jpg"):
@@ -201,6 +192,16 @@ def test_a_burst_without_its_steps_and_a_map(app, recordings, monkeypatch, tmp_p
     tab._process_clicked()
     assert q.asked == [(str(sess), ["y"], True)]
     assert tab.process_btn.text() == "Cancel"
+    # another burst in view while y runs: its button neither cancels y nor queues a second run
+    labels = [tab.source.itemText(i) for i in range(tab.source.count())]
+    tab.source.setCurrentIndex(labels.index("z  (patient)  - no steps kept"))
+    tab._load_source()
+    assert tab.process_btn.text() == "Process with steps" and not tab.process_btn.isEnabled()
+    tab._process_clicked()
+    assert q.asked == [(str(sess), ["y"], True)] and q.cancelled == []
+    tab.source.setCurrentIndex(labels.index("y  (patient)  - no steps kept"))
+    tab._load_source()
+    assert tab.process_btn.text() == "Cancel"
     q.bursts_line.emit("[1/1] y")
     assert "[1/1] y" in tab.log.toPlainText()
     q.bursts_done.emit(str(sess), ["y"], 0)
@@ -215,6 +216,25 @@ def test_a_burst_without_its_steps_and_a_map(app, recordings, monkeypatch, tmp_p
     tab._link("burst:y")
     assert tab.gallery.kind == "burst" and os.path.basename(tab.gallery.folder) == "y"
     tab.close()
+
+
+def test_the_diameter_class_follows_where_the_diameter_comes_from(tmp_path):
+    """limbusmap/vstats.py: a diameter from contrast (capped at 20 µm by thin.d_equiv) is unresolved; a fitted width
+    is measured from 30 µm and provisional from 20 µm; the statistics' own class wins where they have one"""
+    d = tmp_path / "b"
+    (d / "fit").mkdir(parents=True)
+    line = [[0, 0], [10, 0], [20, 0]]
+    vessels = [dict(id=1, xy=line, d_um=20.0, d_from="contrast"), dict(id=2, xy=line, d_um=25.0, d_from="width"),
+               dict(id=3, xy=line, d_um=35.0, d_from="width"), dict(id=4, xy=line, d_um=float("nan"), d_from="")]
+    (d / "fit" / "network.json").write_text(json.dumps(dict(canvas=[50, 50], fps=30.0, vessels=vessels, nodes=[])))
+    net = analysistab.BurstNetwork(str(d))
+    assert [v["d_class"] for v in net.vessels] == ["unresolved", "provisional", "measured", "unknown"]
+
+    (d / "stats").mkdir()
+    (d / "stats" / "vessels.csv").write_text("vessel,d_um,d_class,speed_reportable,speed_px_frame,speed_um_s\n"
+                                             "1,20.0,unresolved,False,,\n2,25.0,unresolved,False,,\n")
+    net = analysistab.BurstNetwork(str(d))
+    assert [v["d_class"] for v in net.vessels][:2] == ["unresolved", "unresolved"]
 
 
 def test_review_finds_vessels_with_limbusmap_by_default(app, recordings, monkeypatch):
@@ -253,7 +273,12 @@ def test_review_finds_vessels_with_limbusmap_by_default(app, recordings, monkeyp
         pump(app, 0.2)
         assert rv.view_stack.currentWidget() is rv.view
 
+        # Re-run replaces the burst's results: only once the operator agrees
+        monkeypatch.setattr(QtWidgets.QMessageBox, "question", lambda *a, **k: QtWidgets.QMessageBox.No)
+        rv.net_btn.click()
+        assert StandInJob.started == [] and mt.bursts_state(rec, "x") is None
         # Find vessels (here Re-run) asks the Map tab's queue for the burst, with every step
+        monkeypatch.setattr(QtWidgets.QMessageBox, "question", lambda *a, **k: QtWidgets.QMessageBox.Yes)
         rv.net_btn.click()
         job = StandInJob.started[-1]
         assert job.kind == "bursts" and job.args[:3] == [rec, "-o", os.path.join(rec, "limbusmap")]
