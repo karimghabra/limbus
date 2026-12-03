@@ -11,8 +11,10 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   it for repeated renders, and use `Eye(seed, fine_region=...)` for a small sector in tests. Views, the browser page
   (`synth.eyeview`), seeded patients at the slit lamp (`synth.gaze`) and mapping (`synth.mapping`) all build on it.
 - Session vessel map: `python -m limbusmap SESSION_DIR` (limbusmap/README.md) runs each burst step by step in
-  subprocesses under memory caps (`limbusmap/burst.py`) and imports `notebooks/foundation.py` headless with two
-  textual edits (`limbusmap/foundation_headless.py`): renaming `SHOW_PREVIEWS` or `workers` there breaks it.
+  subprocesses under memory caps (`limbusmap/burst.py`) and imports `notebooks/foundation.py` headless with three
+  textual edits (`limbusmap/foundation_headless.py`): renaming `SHOW_PREVIEWS`, `SHOW_ANNOTATION` or `workers` there
+  breaks it. marimo builds cells from `inspect` source, so edited notebook source only takes effect through the line
+  cache (as `foundation_headless.load` does); `marimo export script` turns `mo.stop` into a crash.
   `python -m pytest limbusmap/tests` (the synthetic-session test takes ~10 min once, then reuses `_work/`).
 - Recorder Map tab and patient sessions: `maptab.py` runs limbusmap only as a subprocess (lowest priority, suspended
   while the camera captures) and shows only files limbusmap writes; a number the GUI needs goes into limbusmap's
@@ -21,6 +23,9 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   fed by the `rec=` hook in `consol.fit`/`thin.cut`) and `fit/network.json`; a new step goes into `steps.CATALOGUE`
   and its recorder, never recomputed in the GUI. The old segmenters run only with `review/legacy_segmenters` on.
   Fast fixture: `limbusmap/tests/steps_fixture.py`; tests `tests/test_analysis_tab.py`, `--only analysis`.
+- `notebooks/foundation.py` §18-§30 explain and run limbusmap's annotation by calling it (`limbusmap/field.py` builds the
+  fit's inputs from the notebook); notebooks embedding it pass `defs={"SHOW_ANNOTATION": False}`.
+  `python notebooks/tests/test_annotation.py` (~2 min) and `test_foundation.py` cover it.
 - Notebooks are marimo files; `marimo check notebooks/<name>.py` catches names defined in two cells.
 
 ## Maintaining this file

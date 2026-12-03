@@ -429,7 +429,7 @@ def consolidate(nodes, edges, ev, D, fd, p=P, log=None):
 def merge_junctions(nodes, edges, D, p=P):
     """Two junctions closer along the network than the vessel is wide are one junction (a branch on each side of a
     wide vessel, or a crossing): the short edge between them is contracted to its midpoint."""
-    n_merged = 0
+    n_merged = 0; nodes = list(nodes)
     while True:
         deg = SG.degrees(nodes, edges); pick = None
         for i, e in enumerate(edges):
@@ -452,7 +452,7 @@ def merge_junctions(nodes, edges, D, p=P):
         # the contraction can leave two edges between the same pair that are the same few pixels: drop exact repeats
     used = sorted({e["u"] for e in edges} | {e["v"] for e in edges}); remap = {n: i for i, n in enumerate(used)}
     nodes = [nodes[n] for n in used]
-    for e in edges: e["u"] = remap[e["u"]]; e["v"] = remap[e["v"]]
+    edges = [dict(e, u=remap[e["u"]], v=remap[e["v"]]) for e in edges]
     return nodes, edges, n_merged
 
 

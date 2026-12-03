@@ -11,3 +11,4 @@ scikit-image>=0.24
 matplotlib>=3.8
 pillow>=10
 plotly>=5             # the interactive 3D view of the synthetic network (synthetic.py)
+networkx>=3.0         # the annotation section of foundation.py (limbusmap's fit finds the loops of the network with it)

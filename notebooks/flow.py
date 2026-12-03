@@ -172,7 +172,7 @@ async def _(foundation, time):
         _ipython_display.display = lambda *objects, **options: None
         with _warnings.catch_warnings():
             _warnings.filterwarnings("ignore", message=".*non-interactive.*")
-            preprocessing = await foundation.embed()
+            preprocessing = await foundation.embed(defs={"SHOW_ANNOTATION": False})   # the preprocessing only, without its annotation (§18-§30)
     finally:
         _pyplot.close("all")
         _ipython_display.display = _display
