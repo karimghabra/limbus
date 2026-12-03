@@ -39,14 +39,14 @@ pipeline's value. Every cell calls the `limbusmap` functions; nothing of the alg
 | 27 | the cut of vessels under 10 µm (equivalent diameter from line contrast) | `thin.cut` |
 | 28 | red-cell speed and flow direction per vessel, kymograph and lag search of a chosen vessel | `fitfield.vessels`, `vstats.vessel_rows` |
 | 29 | the window's network and a table of its vessels | |
-| 30 | the whole field through the pipeline's entry points, its tables written to `annotation/<burst folder>/` | `consol.fit`, `thin.cut`, `fitfield.vessels`, `vstats.analyse` |
+| 30 | the whole field through the pipeline's entry points (off by default) | `consol.fit`, `thin.cut`, `fitfield.vessels`, `vstats.analyse` |
 
 `SHOW_ANNOTATION = False` leaves §18–§30 out. The session pipeline runs the notebook for its preprocessing that way
 (`limbusmap/foundation_headless.py`), and `flow.py` and the archive embed it that way
 (`app.embed(defs={"SHOW_ANNOTATION": False})`). With the settings of `notebooks/pyproject.toml` a slider marks the cells
 that read it stale; run them to see the effect. On the 720 × 1152 crop of burst `2026-09-16_15-50-52` the annotation
-adds about 5 minutes to a *Run all* (the window's stages under a minute, the whole field about 4 minutes; switch the
-whole field off in §30 to skip it).
+adds under a minute to a *Run all* for the window's stages; the whole field, off by default, adds about 4 minutes
+when switched on in §30.
 
 ### Where it comes from
 
@@ -138,8 +138,8 @@ blurred frames still are, that the saved shifts match the motion the burst was m
 whose fixations are all short finishes instead of failing.
 
 `python notebooks/tests/test_annotation.py` runs the whole notebook, annotation included, on a short synthetic burst
-whose vessels carry moving red cells, in about two minutes. It checks that every stage runs and the whole field's
-tables are written, that some vessels get a speed, that the stages called one by one give exactly `consol.fit`'s
+whose vessels carry moving red cells, in about two minutes. It checks that every stage runs (the whole field switched
+on) without writing the pipeline's tables, that some vessels get a speed, that the stages called one by one give exactly `consol.fit`'s
 network, and that the pipeline's way of running the notebook leaves the annotation out.
 
 ### Memory and time

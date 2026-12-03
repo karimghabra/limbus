@@ -5,7 +5,8 @@ red cells travelling through its vessels, seen through a jittering eye. The whol
 pipeline runs it (limbusmap/foundation_headless.py: the source edited, then app.run()), with its previews off and its
 annotation on, in a process of its own. The test checks that
 
-- every stage ran: the window's network, its vessels and their numbers, and the whole field's network and tables;
+- every stage ran, with the whole field switched on: the window's network, its vessels and their numbers, and the
+  whole field's network and statistics, without writing the pipeline's tables;
 - the stages, called one by one with the pipeline's settings, give exactly the network of consol.fit on the window
   (the notebook shows the algorithm, it does not copy it);
 - the pipeline's own way of running the notebook leaves the annotation out.
@@ -67,6 +68,7 @@ def drive(burst, work, summary):
     from limbusmap import consol, foundation_headless
 
     edits = [edit for edit in foundation_headless.EDITS if "SHOW_ANNOTATION" not in edit[0]]
+    edits.append(('mo.ui.switch(value=False, label="annotate the whole field")', 'mo.ui.switch(value=True, label="annotate the whole field")'))
     os.environ["LIMBUS_BURST"] = str(burst)
     os.chdir(work)
     notebook = foundation_headless.load(edits=edits)
@@ -84,7 +86,7 @@ def drive(burst, work, summary):
         out["window_vessels"] = len(defs["window_rows"])
         out["field_vessels"] = len(defs["field_statistics"]["rows"])
         out["reportable"] = int(sum(row["speed_reportable"] for row in defs["field_statistics"]["rows"]))
-        out["tables"] = sorted(path.name for path in (Path("annotation") / Path(burst).name).glob("*"))
+        out["tables_written"] = Path("annotation").exists()
     # the pipeline's own configuration: the annotation is left out
     pipeline_defs = foundation_headless.load().app.run()[1]
     out["pipeline_annotates"] = "window_network" in pipeline_defs or "field_od" in pipeline_defs
@@ -111,7 +113,7 @@ def test_annotation_runs_headless():
     assert out["same_as_fit"], "the stages one by one do not give consol.fit's network"
     assert out["fitted_pieces"] > 0 and out["window_vessels"] > 0 and out["field_vessels"] > 0, out
     assert out["reportable"] > 0, f"no vessel has a reportable speed although the cells move: {out}"
-    assert {"vessels.csv", "junctions.csv", "network.json"} <= set(out["tables"]), out["tables"]
+    assert not out["tables_written"], "the annotation wrote the pipeline's tables"
     for text in ("Footprint:", "spurs removed", "bridges accepted", "Removed by price", "Nodes looked at", "Cut at 10 µm"):
         assert text in log, f"the notebook did not print {text!r}"
     assert out["pipeline_preprocessed"] and not out["pipeline_annotates"], \
