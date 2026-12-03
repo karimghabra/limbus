@@ -102,6 +102,25 @@ def test_a_fit_that_stopped_says_why_its_later_stages_are_missing(tmp_path):
     assert [e["id"] for e in man["steps"]] == ST.IDS
 
 
+def test_a_fit_killed_at_its_cap_says_why_its_stages_are_missing(monkeypatch, tmp_path):
+    """the fit's process stopped by the memory cap writes nothing itself: burst.py records the stop for the steps"""
+    from limbusmap import burst as BU
+    d = str(tmp_path / "b")
+    os.makedirs(os.path.join(d, "field"))
+    od, vz, valid = SF.field()
+    np.savez_compressed(os.path.join(d, "field", "maps.npz"), mean_od=od, residual_var_z=vz, valid=valid, mean8=np.full(od.shape, 128, np.uint8))
+    open(os.path.join(d, "scan.npz"), "wb").write(b"x")
+    json.dump(dict(ok=True, span=[0, 10], span_s=1.0, fps=SF.FPS, tiles=[], chunks=[], sharp_share=1.0), open(os.path.join(d, "plan.json"), "w"))
+    json.dump(dict(ok=True, valid_px=int(valid.sum())), open(os.path.join(d, "merge.json"), "w"))
+    os.makedirs(os.path.join(d, "steps")); open(os.path.join(d, "steps", "pre.json"), "w").write("{}")
+    monkeypatch.setattr(BU, "run", lambda step, *a, **k: "memory" if step == "fitfield" else None)
+    r = BU.process(str(tmp_path / "burst_b"), d, keep=True, keep_steps=True)
+    assert not r["ok"] and "5.5 GB" in r["why"]
+    man = json.load(open(os.path.join(d, "steps", "steps.json")))
+    fit_steps = [e for e in man["steps"] if e["id"] in ("skeleton", "thin", "speed")]
+    assert all("5.5 GB" in e["missing"] and e["missing"] != ST.MISSING_FIT for e in fit_steps)
+
+
 def test_the_command_line_runs_bursts_alone_with_their_steps(monkeypatch, tmp_path):
     """--no-map --keep-steps hands keep_steps to every burst and writes no map and no session.json; --redo first
     deletes the burst's earlier outputs"""

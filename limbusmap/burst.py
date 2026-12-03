@@ -153,6 +153,9 @@ def process(burst_dir, d, video=False, keep=False, upto="stats", log_fn=print, k
             why = {"memory": "the fit was stopped at 5.5 GB of memory",
                    "time": f"the fit was stopped after {limit / 60:.0f} min (about 3 min per megapixel is usual)"}.get(rc, f"the fit ended without a result (exit {rc})")
             json.dump(dict(name=name, ok=False, why=why), open(f"{d}/fit.json", "w"), indent=1)
+            if keep_steps:
+                from . import steps as ST
+                ST.Recorder(d).save(why)
     fj = J("fit.json"); fitted = bool(fj.get("ok") and fj.get("vessels"))
     if "stats" in todo and fitted and not os.path.exists(f"{d}/stats/vessels.csv"):
         timed("stats", lambda: run("vstats", [d, "--out", f"{d}/stats", "--name", name], log, threads=2, cap_gb=4.0, timeout_s=1800))
