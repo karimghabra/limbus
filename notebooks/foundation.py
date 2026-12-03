@@ -62,7 +62,7 @@ def _(mo):
     - **DN** (digital number) is the camera's raw unit. **Optical density** is $B - \ln I$: how far a pixel's log brightness lies below the fitted background $B$. It is about 0 on background and positive in vessels.
     - **Quiet pixel**: a pixel whose brightness changes over time no more than the camera noise does, i.e. background.
 
-    Nothing runs when the notebook is opened: press *Run all*, or run the cells from top to bottom. On a whole 1920 × 1200 burst of 140 frames the preprocessing takes about 2½ minutes on 6 threads; the annotation of the whole field, off by default, adds about 3 minutes per megapixel of field when switched on (§30).
+    Nothing runs when the notebook is opened: press *Run all*, or run the cells from top to bottom. On a whole 1920 × 1200 burst of 140 frames the preprocessing takes about 2½ minutes on 6 threads; the annotation's window (§18–§29, on by default) adds under a minute and roughly 2.6 GB at its peak for the fit's inputs, built on the whole frame (§18); the annotation of the whole field, off by default, adds about 3 minutes per megapixel of field when switched on (§30).
     """)
     return
 
@@ -2967,7 +2967,7 @@ def _(
 
 
 @app.cell(hide_code=True)
-def _(mo):
+def _(SHOW_ANNOTATION, mo):
     mo.md(r"""
     ---
 
@@ -2998,7 +2998,7 @@ def _(mo):
     | Setting | Default | What it does |
     |---|---|---|
     | `SHOW_ANNOTATION` | `True` | `False` leaves the annotation out. The session pipeline runs this notebook that way, for its preprocessing only, and `flow.py` and `archive_vessel_annotation.py` embed it that way (`app.embed(defs={"SHOW_ANNOTATION": False})`) |
-    """)
+    """) if SHOW_ANNOTATION else None
     return
 
 
@@ -3094,7 +3094,7 @@ def _(INK, np):
 
 
 @app.cell(hide_code=True)
-def _(mo):
+def _(SHOW_ANNOTATION, mo):
     mo.md(r"""
     ## 18 · The fit's inputs
 
@@ -3112,7 +3112,7 @@ def _(mo):
     | `field_vz` | same · `float32` | residual variance in noise units |
     | `field_valid` | same · `bool` | the field |
     | `residual_video` | `(fitted frames, rows, columns)` · `float16` | the residual video, 0 where a frame has no data |
-    """)
+    """) if SHOW_ANNOTATION else None
     return
 
 
@@ -3165,12 +3165,12 @@ def _(
 
 
 @app.cell(hide_code=True)
-def _(mo):
+def _(SHOW_ANNOTATION, mo):
     mo.md(r"""
     ## 19 · A window to watch the stages
 
     Stages 20–28 run on a window of the field, so that each one answers in seconds and a change of setting can be seen at once; §30 runs the whole chain on the whole field. The window starts on the part of the field with the most motion evidence. Move it, or make it larger (the geometry of §25 takes about 3 minutes per megapixel).
-    """)
+    """) if SHOW_ANNOTATION else None
     return
 
 
@@ -3217,7 +3217,7 @@ def _(
 
 
 @app.cell(hide_code=True)
-def _(mo):
+def _(SHOW_ANNOTATION, mo):
     mo.md(r"""
     ## 20 · Evidence: how much each pixel looks like a vessel
 
@@ -3231,15 +3231,15 @@ def _(mo):
     So the density counts only where there is motion nearby: the **motion gate** opens smoothly as the variance (smoothed, and read as far into a dark region as the region is deep, since motion shows at the walls of wide vessels) rises from the gate's lower to its upper value. If the whole window shows almost no motion (defocus), the gate stays open and the density is taken on its own. The **combined evidence** `w` is the length of the vector (gated density evidence, motion evidence), capped at 12, where the density evidence is the larger of its line strength and its darkness above the tissue level (in noise units, so that the middle of a wide vessel, which is flat, counts too): the currency in which the later stages pay (§23, §24).
 
     The fit also marks **bright gaps**: thin strips that are lighter than the tissue on both sides, between two vessels that run close together. They are cut out of the footprint, so that two neighbours are not merged into one wide vessel.
-    """)
+    """) if SHOW_ANNOTATION else None
     return
 
 
 @app.cell
-def _(mo):
+def _(SHOW_ANNOTATION, mo):
     gate_range = mo.ui.range_slider(0.0, 4.0, step=0.1, value=[0.5, 2.0], show_value=True,
                                     label="motion gate: closed below, open above (variance, noise units)")
-    gate_range
+    gate_range if SHOW_ANNOTATION else None
     return (gate_range,)
 
 
@@ -3269,7 +3269,7 @@ def _(consol, gate_range, np, overlay, plt, win_od, win_valid, win_vz):
 
 
 @app.cell(hide_code=True)
-def _(mo):
+def _(SHOW_ANNOTATION, mo):
     mo.md(r"""
     ## 21 · The footprint: one region, so one centreline per vessel
 
@@ -3283,17 +3283,17 @@ def _(mo):
     - **The line part**: one-pixel ridge lines of the combined line strength (gated density and motion), with their own hysteresis (in noise units), widened by a pixel. These carry the thin vessels that are too faint to be solid. A ridge line that runs along the wall of a solid vessel is that wall, and is dropped; one that runs into the solid part is a branch, and stays.
 
     **Holes.** A hole in the footprint becomes a loop in the network. Noise makes small holes everywhere, so a hole stays only if it is at least `hole_area` pixels and visibly lighter inside than the vessels around it (its lightest fifth at most `hole_rel` of the density on the footprint next to it). The others are filled.
-    """)
+    """) if SHOW_ANNOTATION else None
     return
 
 
 @app.cell
-def _(mo):
+def _(SHOW_ANNOTATION, mo):
     od_range = mo.ui.range_slider(0.01, 0.30, step=0.01, value=[0.06, 0.10], show_value=True, label="solid part: density hysteresis (low, high)")
     z_range = mo.ui.range_slider(1.0, 10.0, step=0.5, value=[2.5, 5.0], show_value=True, label="line part: evidence hysteresis (low, high; noise units)")
     hole_area = mo.ui.slider(0, 200, step=5, value=30, show_value=True, label="smallest hole that can be a loop (px)")
     hole_rel = mo.ui.slider(0.2, 1.0, step=0.05, value=0.6, show_value=True, label="a loop's inside: at most this share of the density around it")
-    mo.vstack([od_range, z_range, mo.hstack([hole_area, hole_rel], justify="start")])
+    mo.vstack([od_range, z_range, mo.hstack([hole_area, hole_rel], justify="start")]) if SHOW_ANNOTATION else None
     return hole_area, hole_rel, od_range, z_range
 
 
@@ -3330,7 +3330,7 @@ def _(
 
 
 @app.cell(hide_code=True)
-def _(mo):
+def _(SHOW_ANNOTATION, mo):
     mo.md(r"""
     ## 22 · The medial axis becomes a graph
 
@@ -3339,15 +3339,15 @@ def _(mo):
     A skeleton has **spurs**: every bump on the footprint's outline grows a short branch to it. A spur is no longer than the footprint is wide where it starts, which a real side branch is. So a branch that ends free is removed when it is shorter than `spur_k` times the footprint's radius at its root plus `spur_c` px; the shortest goes first, one at a time, because removing one changes the degree of its root, and a real fork must not be eaten from both sides. A branch that ends at the edge of the field is kept: there the vessel simply leaves the picture.
 
     Left: the raw skeleton. Right: what remains after the spurs are removed (blue), over the raw skeleton (red, so the red you see is what was removed); dots are free ends.
-    """)
+    """) if SHOW_ANNOTATION else None
     return
 
 
 @app.cell
-def _(mo):
+def _(SHOW_ANNOTATION, mo):
     spur_k = mo.ui.slider(0.0, 3.0, step=0.1, value=1.3, show_value=True, label="spur: times the root's radius")
     spur_c = mo.ui.slider(0.0, 12.0, step=0.5, value=4.0, show_value=True, label="spur: plus px")
-    mo.hstack([spur_k, spur_c], justify="start")
+    mo.hstack([spur_k, spur_c], justify="start") if SHOW_ANNOTATION else None
     return spur_c, spur_k
 
 
@@ -3388,7 +3388,7 @@ def _(
 
 
 @app.cell(hide_code=True)
-def _(mo):
+def _(SHOW_ANNOTATION, mo):
     mo.md(r"""
     ## 23 · Free ends: a vessel that fades is joined up again
 
@@ -3397,15 +3397,15 @@ def _(mo):
     So every free end inside the field (more than 8 px from its edge) **looks ahead** for the vessel it belongs to: the cheapest path through the combined evidence (cost 1 / (0.25 + w) per pixel) to another part of the footprint, or to the edge of the field, within `bridge_reach` px and a cone of about 53° around the direction the vessel was heading. The path must be nearly straight (at most 1.35 times the straight distance, plus 2 px), not lead back into its own branch, and the evidence along the gap must hold up: a mean of at least `bridge_z` noise units, its weakest fifth at least 30 % of that, and its total shortfall from the break-even evidence (§24) less than the price of a free end. A gap of 4 px or less, within the blur, always connects. Accepted paths are added to the footprint, and §22 runs again.
 
     Cyan: the bridges found; dots: free ends that look ahead.
-    """)
+    """) if SHOW_ANNOTATION else None
     return
 
 
 @app.cell
-def _(mo):
+def _(SHOW_ANNOTATION, mo):
     bridge_reach = mo.ui.slider(10, 80, step=5, value=40, show_value=True, label="farthest reach (px)")
     bridge_z = mo.ui.slider(0.0, 4.0, step=0.1, value=1.2, show_value=True, label="least mean evidence along the gap (noise units)")
-    mo.hstack([bridge_reach, bridge_z], justify="start")
+    mo.hstack([bridge_reach, bridge_z], justify="start") if SHOW_ANNOTATION else None
     return bridge_reach, bridge_z
 
 
@@ -3463,7 +3463,7 @@ def _(
 
 
 @app.cell(hide_code=True)
-def _(mo):
+def _(SHOW_ANNOTATION, mo):
     mo.md(r"""
     ## 24 · Junctions merged, and every piece priced
 
@@ -3480,18 +3480,18 @@ def _(mo):
     One move removes one edge, when that lowers `E`: when the edge's evidence above break-even is less than the prices its removal saves (itself, its free ends, the loop it closes). The most favourable removal goes first, and the search repeats, because each removal changes its neighbours' degrees. Raising a price removes more pieces of that kind; lowering `e0` lets weaker evidence pay.
 
     Blue: the network that remains. Removed: orange, a branch with a free end; purple, an edge of a small loop; red, another weak edge.
-    """)
+    """) if SHOW_ANNOTATION else None
     return
 
 
 @app.cell
-def _(mo):
+def _(SHOW_ANNOTATION, mo):
     merge_k = mo.ui.slider(0.5, 3.0, step=0.1, value=1.5, show_value=True, label="merge junctions closer than this × radius")
     break_even = mo.ui.slider(0.0, 8.0, step=0.25, value=3.0, show_value=True, label="e0: evidence per px to break even")
     edge_price = mo.ui.slider(0, 100, step=5, value=30, show_value=True, label="price of an edge")
     end_price = mo.ui.slider(0, 200, step=5, value=80, show_value=True, label="price of a free end")
     loop_price = mo.ui.slider(0, 150, step=5, value=60, show_value=True, label="price of a small loop")
-    mo.vstack([mo.hstack([merge_k, break_even], justify="start"), mo.hstack([edge_price, end_price, loop_price], justify="start")])
+    mo.vstack([mo.hstack([merge_k, break_even], justify="start"), mo.hstack([edge_price, end_price, loop_price], justify="start")]) if SHOW_ANNOTATION else None
     return break_even, edge_price, end_price, loop_price, merge_k
 
 
@@ -3553,7 +3553,7 @@ def _(
 
 
 @app.cell(hide_code=True)
-def _(mo):
+def _(SHOW_ANNOTATION, mo):
     mo.md(r"""
     ## 25 · Geometry: the centreline on the axis, the diameter from the cross-section
 
@@ -3562,7 +3562,7 @@ def _(mo):
     **The diameter** comes from the same cross-sections: each is fitted by the chord of a cylinder (the path length of light through a round vessel) **blurred by the optics**, on a linear background, over a grid of radii and centre offsets. The blur is not assumed: every edge wide enough to tell width from blur (radius 3.5 px or more) is fitted with each of seven blurs, and the 70th percentile of the blurs they choose is used for the thinner ones. Below about 20 µm the width in the picture is the blur's, not the vessel's; §27 deals with that.
 
     This stage takes most of the fit's time (about 3 minutes per megapixel); it has no sliders. The colours give the fitted diameter in µm.
-    """)
+    """) if SHOW_ANNOTATION else None
     return
 
 
@@ -3622,7 +3622,7 @@ def _(
 
 
 @app.cell(hide_code=True)
-def _(mo):
+def _(SHOW_ANNOTATION, mo):
     mo.md(r"""
     ## 26 · Continuity: junction, crossing or T-contact?
 
@@ -3635,19 +3635,19 @@ def _(mo):
     - **What stays undecided: T-contacts.** A thin arm that ends on a much wider vessel which runs straight on (radius at most `t_r` of the trunk's, the trunk bending less than 20°) may be a branch, or a vessel passing over or under the trunk whose far side is hidden. Nothing in these pictures tells them apart: the absorption a thin vessel adds on top of a dark trunk, and the motion of its cells under the trunk, are below the noise (tested on the synthetic eyes, no better than chance). Such a node is kept as a junction and **marked**, and the map shows it as a ring.
 
     The picker below chooses which cues the pairing may read, with the weights fitted for that set; leaving out motion or depth shows what they contribute. Colours: one per vessel after the stage.
-    """)
+    """) if SHOW_ANNOTATION else None
     return
 
 
 @app.cell
-def _(mo):
+def _(SHOW_ANNOTATION, mo):
     cues = mo.ui.dropdown(
         options={"geometry only": ("geom",), "geometry, width": ("geom", "width"),
                  "geometry, width, depth": ("geom", "width", "depth"),
                  "geometry, width, depth, motion": ("geom", "width", "depth", "motion")},
         value="geometry, width, depth, motion", label="cues the pairing reads")
     t_ratio = mo.ui.slider(0.2, 0.8, step=0.05, value=0.45, show_value=True, label="T-contact: arm radius at most this share of the trunk's")
-    mo.hstack([cues, t_ratio], justify="start")
+    mo.hstack([cues, t_ratio], justify="start") if SHOW_ANNOTATION else None
     return cues, t_ratio
 
 
@@ -3703,7 +3703,7 @@ def _(
 
 
 @app.cell(hide_code=True)
-def _(mo):
+def _(SHOW_ANNOTATION, mo):
     mo.md(r"""
     ## 27 · The thin-vessel cut: vessels under 10 µm are left out
 
@@ -3714,14 +3714,14 @@ def _(mo):
     **How.** The continuity stage runs, pieces below the cutoff are taken out, a node left with two arms is dissolved (its two pieces become one), and the stage runs again on what is left, so that a junction or T-contact that only a thin vessel made is gone and the arms are paired afresh. This repeats until nothing more falls below the cutoff. It is a blunt cut: depth and focus change the contrast as much as the diameter does, and a deep 13 µm vessel can look like a sharp 9 µm one.
 
     Red dashes: pieces cut. The colours give each vessel's equivalent diameter.
-    """)
+    """) if SHOW_ANNOTATION else None
     return
 
 
 @app.cell
-def _(mo):
+def _(SHOW_ANNOTATION, mo):
     cutoff_um = mo.ui.slider(0, 30, step=1, value=10, show_value=True, label="cutoff (µm, equivalent diameter)")
-    cutoff_um
+    cutoff_um if SHOW_ANNOTATION else None
     return (cutoff_um,)
 
 
@@ -3762,7 +3762,7 @@ def _(
 
 
 @app.cell(hide_code=True)
-def _(mo):
+def _(SHOW_ANNOTATION, mo):
     mo.md(r"""
     ## 28 · Speed and direction of the red cells
 
@@ -3773,7 +3773,7 @@ def _(mo):
     The statistics (`vstats`) read the speed again with an estimator that avoids a bias of the search: interpolating a row between pixels averages its noise, which inflates the correlation at fractional shifts and makes speeds lock to whole numbers ± 0.2 px per frame. It correlates at whole-pixel shifts and interpolates the correlation instead, and gives a bootstrap interval over 1 s blocks, the spread over time, and the speed along 60 px stretches of a long vessel. The tables report that speed; flow direction is given as a heading, in degrees counter-clockwise from the +x axis of the picture.
 
     Pick a vessel: its kymograph, with the reported slope drawn over it, and the lag search's correlation against trial speed.
-    """)
+    """) if SHOW_ANNOTATION else None
     return
 
 
@@ -3857,12 +3857,12 @@ def _(
 
 
 @app.cell(hide_code=True)
-def _(mo):
+def _(SHOW_ANNOTATION, mo):
     mo.md(r"""
     ## 29 · The window's network, and its numbers per vessel
 
     The result of stages 20–28 on the window: every vessel drawn with its width class, coloured by its red-cell speed (grey: no reportable speed) with arrows in the direction of flow; junctions, T-contacts and crossings marked. The table has one row per vessel (the full set of columns is described in `limbusmap/vstats.py`, `COLUMNS`); click a column to sort.
-    """)
+    """) if SHOW_ANNOTATION else None
     return
 
 
@@ -3937,21 +3937,21 @@ def _(
 
 
 @app.cell(hide_code=True)
-def _(mo):
+def _(SHOW_ANNOTATION, mo):
     mo.md(r"""
     ## 30 · The whole field, as the pipeline runs it
 
     The same chain on the whole field, with the pipeline's settings (the sliders above are for the window only), through the pipeline's own entry points: `consol.fit` (stages 20–25 in one call), `thin.cut` at 10 µm (stages 26 and 27), `fitfield.vessels` and `vstats.analyse` (stage 28 and the statistics of the network). This is what `python -m limbusmap` does with each burst after merging its tiles, and the session map is made of these networks.
 
     It takes about 3 minutes per megapixel of field for the fit (a whole 1920 × 1200 frame: 6–8 minutes, and a few GB of memory). It is off by default: switch it on to run it.
-    """)
+    """) if SHOW_ANNOTATION else None
     return
 
 
 @app.cell
-def _(mo):
+def _(SHOW_ANNOTATION, mo):
     whole_field = mo.ui.switch(value=False, label="annotate the whole field")
-    whole_field
+    whole_field if SHOW_ANNOTATION else None
     return (whole_field,)
 
 

@@ -46,7 +46,7 @@ pipeline's value. Every cell calls the `limbusmap` functions; nothing of the alg
 (`app.embed(defs={"SHOW_ANNOTATION": False})`). With the settings of `notebooks/pyproject.toml` a slider marks the cells
 that read it stale; run them to see the effect. On the 720 × 1152 crop of burst `2026-09-16_15-50-52` the annotation
 adds under a minute to a *Run all* for the window's stages; the whole field, off by default, adds about 4 minutes
-when switched on in §30.
+when switched on in §30. Its memory is set by the fit's inputs (§18), see [Memory and time](#memory-and-time).
 
 ### Where it comes from
 
@@ -146,9 +146,15 @@ network, and that the pipeline's way of running the notebook leaves the annotati
 
 Measured on the lab PC with 6 threads, burst `2026-09-16_15-50-52` (140 frames of 1920 × 1200):
 
-- `foundation.py` on the whole frame runs in about 2½ minutes.
-- On a 720 × 1152 crop of the same burst (all 140 frames), `foundation.py` runs in 42 seconds at a peak
+- The preprocessing (§0–§17, `SHOW_ANNOTATION = False`) on the whole frame runs in about 2½ minutes.
+- On a 720 × 1152 crop of the same burst (all 140 frames), the preprocessing runs in 42 seconds at a peak
   of 2.7 GB and saves a 17 MB result.
+- The annotation (§18–§29, on by default) adds under a minute on the crop, most of it the window's geometry (§25,
+  10–30 s). Its memory is the fit's inputs (§18), built on the whole frame whatever the window: a `float32` stack
+  of the fitted frames, and briefly a second one for their running mean, then the `float16` residual video, which
+  stays. On the whole frame that is about 1.3 GB per `float32` stack, so roughly 2.6 GB on top of the
+  preprocessing at its peak and 0.65 GB kept (estimated from the array sizes, not measured; on the crop about a
+  third of that). The whole field of §30, off by default, adds about 4 minutes on the crop.
 - `flow.py` on the crop, preprocessing included and without §7 (`COMPARE_BACKGROUNDS = False`), runs in about
   1¾ minutes at a peak of 4.5 GB (the preprocessing about 30 s of it, without its figures). Its own memory is
   mostly two `float32` copies of the fixation's frames, 0.8 GB on the crop; on the whole frame they take about

@@ -41,7 +41,7 @@ def from_notebook(d):
     if len(sel) < patch.MIN_FIX:
         out["why"] = f"no fixation of {patch.MIN_FIX} frames or more on the anchor among {len(fix)} kept frames"
         return out
-    Dn = temporal[sel]; del temporal
+    Dn = temporal if len(sel) == len(temporal) else temporal[sel]; del temporal
     Hv, m, cnt, sumsq = patch.residual(Dn, fix[sel]); del Dn
     Hv = Hv.astype(np.float16)                                   # as the pipeline stores it (hvp.npy)
     inner = np.zeros((H, W), bool); e = tiles.EDGE + 1; inner[e:H - e, e:W - e] = True     # a tile's outer ring is not used
