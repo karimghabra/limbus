@@ -3010,7 +3010,7 @@ def _():
 
 @app.cell
 def _(SHOW_ANNOTATION, mo):
-    mo.stop(not SHOW_ANNOTATION, mo.md("The annotation is switched off: `SHOW_ANNOTATION = False`."))
+    mo.stop(not SHOW_ANNOTATION)
 
     import sys as _sys
     import time as time_module
