@@ -54,7 +54,7 @@ def _():
 @app.cell
 async def _(foundation):
     # runs foundation.py: sections 0-16 with their figures and previews, and its §17, which saves the result
-    preprocessing = await foundation.embed()
+    preprocessing = await foundation.embed(defs={"SHOW_ANNOTATION": False})   # the preprocessing only, without its annotation (§18-§30)
     preprocessing.output
     return (preprocessing,)
 

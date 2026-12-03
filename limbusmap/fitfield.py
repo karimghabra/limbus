@@ -81,6 +81,19 @@ def graph_of(fp, valid, p):
 consol.graph_of = graph_of
 
 
+def vessels(R, Hv):
+    """The vessels of the network R after the cut, as ordered paths (vessels.vessel_paths), each with its red-cell speed
+    along the path (v, px/frame, signed: positive from the first point to the last), the lag search's peak score and
+    direction confidence, whether the speed and direction are reportable (CONF, VMIN, VMAX, at least 14 px long), and
+    its equivalent diameter (d_um) and where that comes from (d_from: width or contrast)."""
+    V = VS.vessel_paths(R) if R["export"] else []; M = EV.Motion(Hv)
+    for v in V:
+        v["v"], v["score"], v["conf"] = M.speed(v["path"]) if len(v["path"]) >= 14 else (np.nan, 0.0, 0.0)
+        v["reportable"] = bool(np.isfinite(v["v"]) and v["conf"] > CONF and VMIN <= abs(v["v"]) <= VMAX)
+        v["d_um"] = float(R.get("vessel_d_um", {}).get(v["id"], np.nan)); v["d_from"] = R.get("vessel_d_from", {}).get(v["id"], "")
+    return V
+
+
 def main():
     d, name = sys.argv[1:3]; cutoff = float(sys.argv[3]) if len(sys.argv) > 3 else 10.0; os.makedirs(d + "/fit", exist_ok=True); t0 = time.time()
     plan = json.load(open(d + "/plan.json")); mj = json.load(open(d + "/merge.json")); out = dict(name=name, ok=False, cutoff_um=cutoff, fps=plan["fps"])
@@ -105,11 +118,7 @@ def main():
         R, S, info = thin.cut(F, od, vz, valid, cutoff, Hv=Hv); out["t_stage_s"] = time.time() - t1; t2 = time.time()
         madvise_dontneed(hvm)                                                       # MADV_DONTNEED: the pages read so far go back to the file cache
         pickle.dump(R, open(d + "/fit/resolved.pkl", "wb")); pickle.dump(info["dropped"], open(d + "/fit/dropped.pkl", "wb"))
-        V = VS.vessel_paths(R) if R["export"] else []; M = EV.Motion(Hv); fps = plan["fps"]
-        for v in V:
-            v["v"], v["score"], v["conf"] = M.speed(v["path"]) if len(v["path"]) >= 14 else (np.nan, 0.0, 0.0)
-            v["reportable"] = bool(np.isfinite(v["v"]) and v["conf"] > CONF and VMIN <= abs(v["v"]) <= VMAX)
-            v["d_um"] = float(R.get("vessel_d_um", {}).get(v["id"], np.nan)); v["d_from"] = R.get("vessel_d_from", {}).get(v["id"], "")
+        V = vessels(R, Hv); fps = plan["fps"]
         pickle.dump(V, open(d + "/fit/vessels.pkl", "wb")); out["t_speed_s"] = time.time() - t2
         deg = np.zeros(len(F["nodes"]), int)
         for e in F["export"]: deg[e["u"]] += 1; deg[e["vv"]] += 1

@@ -25,6 +25,9 @@
 | `dashboard.png`, `network.json` | the statistics of the whole map |
 | `geometry.json` | every vessel's and stretch's centreline in the pixels of `map_mosaic.jpg`, the meeting points and each burst's box (for viewers that select vessels by clicking, such as the recorder's Map tab) |
 
+The fit of step 1 is shown and explained stage by stage, with pictures and a slider for each stage's settings, in
+§18–§30 of `notebooks/foundation.py`, on the notebook's own burst (the whole frame as one tile).
+
 Per burst, `OUT/bursts/<burst>/` keeps the field, the fit (`fit/`), the burst's own statistics (`stats/`) and
 `log.txt`; `OUT/session.json` records every step's runtime and memory, the registration and the islands. A run that
 is interrupted continues where it stopped (finished steps are not repeated). The large intermediates (raw frames,

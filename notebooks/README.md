@@ -2,9 +2,9 @@
 
 | Notebook | |
 |---|---|
-| `foundation.py` | **The preprocessing**: one burst, from its TIFF frames to the cleaned, stabilized pictures that vessel annotation starts from, saved to one file at the end |
+| `foundation.py` | **The preprocessing and the annotation**: one burst, from its TIFF frames to the cleaned, stabilized pictures, saved to one file; then the vessel annotation of the session pipeline (`limbusmap`) on them, stage by stage, with a slider for each stage's main settings, down to the vessel network and its numbers per vessel |
 | `flow.py` | **Flow without annotation**: why subtracting each pixel's temporal mean makes flow visible, the perfusion map, the centrelines of the perfused vessels, the red-cell velocity along each from kymographs, cross-checked by 2D cross-correlation, and a comparison of the backgrounds that can be removed |
-| `archive_vessel_annotation.py` | The vessel annotation that used to follow the preprocessing (sections 17–25), kept unchanged for reference; a different annotation algorithm is planned |
+| `archive_vessel_annotation.py` | The vessel annotation that used to follow the preprocessing (sections 17–25), kept unchanged for reference; the annotation now in use is `foundation.py`'s §18–§30 |
 | `synthetic.py` | **The synthetic conjunctiva**: an anatomical 3D vessel network, its blood flow, red cells and the camera; a synthetic burst with exact ground truth, compared statistic by statistic with a real one (`synth/`, `docs/synthetic_conjunctiva_anatomy.md`) |
 
 They are [marimo](https://marimo.io) notebooks: plain Python files that diff like code, run as scripts
@@ -22,6 +22,31 @@ Sections 0–17, one per step, each opening with what the step does, its setting
 | 17 | **the result**, saved to `preprocessed/<burst folder>.npz` | 16 arrays |
 
 §17 saves what vessel annotation needs to `preprocessed/<burst folder>.npz` in the working directory: per fixation the still picture (`densities`, filled where there is no data, so mask it with `usable_pixels`), the cleaned smear, the two combined (`combined_sums`, which needs `usable_pixels` as well as its `NaN`) and the usable, background and quiet masks, with the maps between the fixations, and the kept frames, the fixations, their reference frames and every kept frame's shift, from which the alignment can be redone; the notebook's §17 text lists the keys.
+
+## The foundation: annotation
+
+Sections 18–30, after the preprocessing and clearly separated from it, run the vessel annotation that the session
+map uses (`python -m limbusmap`, [limbusmap/README.md](../limbusmap/README.md)) on the notebook's own burst, and explain
+it: per stage what it does and why, its output pictures, and sliders for its main settings, each starting at the
+pipeline's value. Every cell calls the `limbusmap` functions; nothing of the algorithm is copied into the notebook.
+
+| § | | `limbusmap` |
+|---|---|---|
+| 18 | the fit's inputs: mean optical density, residual video and its variance, the field | `field.from_notebook` (the patch and merge steps' own functions, the whole frame as one tile) |
+| 19 | a window of the field, where stages 20–28 run in seconds | `field.window`, `field.busiest_window` |
+| 20–25 | evidence, footprint, medial axis and spurs, free-end extension, junction merging and description-length pricing, geometry | the stages of `consol.fit`, one by one |
+| 26 | continuity: junction, crossing or T-contact at every node, vessels carried through crossings | `resolve.resolve` |
+| 27 | the cut of vessels under 10 µm (equivalent diameter from line contrast) | `thin.cut` |
+| 28 | red-cell speed and flow direction per vessel, kymograph and lag search of a chosen vessel | `fitfield.vessels`, `vstats.vessel_rows` |
+| 29 | the window's network and a table of its vessels | |
+| 30 | the whole field through the pipeline's entry points, its tables written to `annotation/<burst folder>/` | `consol.fit`, `thin.cut`, `fitfield.vessels`, `vstats.analyse` |
+
+`SHOW_ANNOTATION = False` leaves §18–§30 out. The session pipeline runs the notebook for its preprocessing that way
+(`limbusmap/foundation_headless.py`), and `flow.py` and the archive embed it that way
+(`app.embed(defs={"SHOW_ANNOTATION": False})`). With the settings of `notebooks/pyproject.toml` a slider marks the cells
+that read it stale; run them to see the effect. On the 720 × 1152 crop of burst `2026-09-16_15-50-52` the annotation
+adds about 5 minutes to a *Run all* (the window's stages under a minute, the whole field about 4 minutes; switch the
+whole field off in §30 to skip it).
 
 ### Where it comes from
 
@@ -106,10 +131,16 @@ marimo export html /path/to/limbus/notebooks/foundation.py -o foundation.html   
 `notebooks/pyproject.toml` sets marimo up for notebooks this heavy: opening one runs nothing, and a
 changed cell marks the cells after it stale instead of running them.
 
-`python notebooks/tests/test_foundation.py`, in the same environment, runs `foundation.py` end to end on
-small synthetic bursts in about 15 seconds. It checks that a glint in view does not get frames dropped, that
+`python notebooks/tests/test_foundation.py`, in the same environment, runs `foundation.py`'s preprocessing end to
+end on small synthetic bursts in about 15 seconds, as the session pipeline runs it (`limbusmap/foundation_headless.py`).
+It checks that a glint in view does not get frames dropped, that
 blurred frames still are, that the saved shifts match the motion the burst was made with, and that a burst
 whose fixations are all short finishes instead of failing.
+
+`python notebooks/tests/test_annotation.py` runs the whole notebook, annotation included, on a short synthetic burst
+whose vessels carry moving red cells, in about two minutes. It checks that every stage runs and the whole field's
+tables are written, that some vessels get a speed, that the stages called one by one give exactly `consol.fit`'s
+network, and that the pipeline's way of running the notebook leaves the annotation out.
 
 ### Memory and time
 

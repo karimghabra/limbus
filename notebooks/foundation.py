@@ -18,7 +18,9 @@ def _(mo):
 
     This notebook takes one burst of the limbus camera from its TIFF frames to the pictures that vessel annotation starts from. It drops the blurred frames, follows the eye's motion, holds the vessels still, removes dust and glare, fits the background and measures every pixel's optical density against it, separates what changes over time from what does not, and combines the still picture with the picture of what moves. §17 saves the result to one file, so that an annotation notebook can start from it without running this one.
 
-    There is one section per step. Each starts with what the step does, the settings it uses and the names it hands on; each fixation's frames are kept as a stack of their own (`raw_fixations`, `stabilized_fixations`, …), static check figures stand in for most of the videos, and the remaining previews are small. The vessel annotation that used to follow §16 is in [`archive_vessel_annotation.py`](archive_vessel_annotation.py).
+    There is one section per step. Each starts with what the step does, the settings it uses and the names it hands on; each fixation's frames are kept as a stack of their own (`raw_fixations`, `stabilized_fixations`, …), static check figures stand in for most of the videos, and the remaining previews are small.
+
+    After §17 a second part, **the annotation** (§18–§30), runs the vessel annotation of the session map (the `limbusmap` package) on this burst and explains it stage by stage, with sliders for each stage's settings, down to the vessel network and its numbers per vessel. `SHOW_ANNOTATION = False` (§18) leaves it out. The vessel annotation that used to follow §16 is kept in [`archive_vessel_annotation.py`](archive_vessel_annotation.py).
 
     ### The pipeline at a glance
 
@@ -60,7 +62,7 @@ def _(mo):
     - **DN** (digital number) is the camera's raw unit. **Optical density** is $B - \ln I$: how far a pixel's log brightness lies below the fitted background $B$. It is about 0 on background and positive in vessels.
     - **Quiet pixel**: a pixel whose brightness changes over time no more than the camera noise does, i.e. background.
 
-    Nothing runs when the notebook is opened: press *Run all*, or run the cells from top to bottom. On a whole 1920 × 1200 burst of 140 frames the notebook takes about 2½ minutes on 6 threads.
+    Nothing runs when the notebook is opened: press *Run all*, or run the cells from top to bottom. On a whole 1920 × 1200 burst of 140 frames the preprocessing takes about 2½ minutes on 6 threads; the annotation of the whole field adds about 3 minutes per megapixel of field (§30).
     """)
     return
 
@@ -2963,6 +2965,1041 @@ def _(
     print(f"{'':78s} {held:7.0f} MB in all")
     return
 
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ---
+
+    # Annotation: from the held-still burst to a vessel network
+
+    The sections above end with pictures. The sections below turn them into a **vessel network**: a centreline and a diameter for every vessel, the places where vessels branch or cross, and the speed and direction of the red cells in each vessel. This is the annotation the session map uses (`python -m limbusmap SESSION_DIR`, [limbusmap/README.md](../limbusmap/README.md)): every cell below calls the functions of the `limbusmap` package, the same functions the pipeline runs on each burst of a session, so what you see here is what the map is built from. Nothing of the algorithm is written out a second time in this notebook.
+
+    | § | Stage | What it settles | `limbusmap` |
+    |---|---|---|---|
+    | 18 | The fit's inputs | mean optical density, residual video and its variance, the field | `field.from_notebook` |
+    | 19 | A window to watch | where the stages are shown at full speed | `field.window` |
+    | 20 | Evidence | how strongly each pixel looks like part of a vessel, in noise units | `consol.evidence` |
+    | 21 | Footprint | which pixels belong to a vessel: one region, so one centreline per vessel | `consol.footprint` |
+    | 22 | Medial axis and graph | the centrelines as a graph; skeleton spurs removed | `consol.graph_of` |
+    | 23 | Free ends | a vessel that fades for a few pixels is joined up again | `consol.extend_free_ends` |
+    | 24 | Junctions and pricing | close branch points merged; stubs and small loops must pay for themselves | `consol.merge_junctions`, `consol.consolidate` |
+    | 25 | Geometry | each centreline on the vessel's axis, its diameter from the cross-section | `consol.fit_geometry` |
+    | 26 | Continuity | junction, crossing or T-contact at every meeting point; vessels carried through crossings | `resolve.resolve` |
+    | 27 | The thin-vessel cut | vessels under 10 µm left out | `thin.cut` |
+    | 28 | Speed and direction | red-cell speed and flow direction along every vessel | `fitfield.vessels`, `vstats.vessel_rows` |
+    | 29 | The window's network | the result, with its numbers per vessel | |
+    | 30 | The whole field | the same chain on the whole field, as the pipeline runs it | `consol.fit`, `thin.cut`, `vstats.analyse` |
+
+    **How to use the controls.** Each stage shows its result and has sliders for its main settings; every slider starts at the value the pipeline uses. Stages 20–24 take well under a second on the window, so you can try settings freely. Stage 25 (the geometry) takes about 10–30 s, and everything after it reads its result. With this folder's settings (`notebooks/pyproject.toml`) moving a slider does not run anything by itself: it marks the cells that read it as stale; run them with their ▶ button, or run all stale cells. The settings you choose in one stage carry into the next ones, as they would in the fit.
+
+    **Pixel scale.** The recordings do not store the magnification. Lengths and speeds are given in µm with 3.26 µm per pixel, the scale of a millimetre ruler imaged through the camera ([docs/synthetic_conjunctiva_anatomy.md](../docs/synthetic_conjunctiva_anatomy.md) §1.3).
+
+    | Setting | Default | What it does |
+    |---|---|---|
+    | `SHOW_ANNOTATION` | `True` | `False` leaves the annotation out. The session pipeline runs this notebook that way, for its preprocessing only, and `flow.py` and `archive_vessel_annotation.py` embed it that way (`app.embed(defs={"SHOW_ANNOTATION": False})`) |
+    """)
+    return
+
+
+@app.cell
+def _():
+    SHOW_ANNOTATION = True   # False leaves the annotation out (the session pipeline and flow.py run this notebook for its preprocessing only)
+    return (SHOW_ANNOTATION,)
+
+
+@app.cell
+def _(SHOW_ANNOTATION, mo):
+    mo.stop(not SHOW_ANNOTATION, mo.md("The annotation is switched off: `SHOW_ANNOTATION = False`."))
+
+    import sys as _sys
+    import time as time_module
+    import warnings as _warnings
+
+    # the limbusmap package sits next to this folder, in the repository
+    _repository = mo.notebook_dir().parent if mo.notebook_dir() is not None else None
+    if _repository is not None and (_repository / "limbusmap").is_dir() and str(_repository) not in _sys.path:
+        _sys.path.insert(0, str(_repository))
+    from scipy import ndimage
+    from skimage.morphology import skeletonize
+    with _warnings.catch_warnings():   # two of its modules silence every warning when imported: keep that to them
+        from limbusmap import consol, fitfield, lagsearch, resolve, skelgraph, thin, vstats
+        from limbusmap import field as fieldmod
+
+    UM_PER_PX = consol.P["um"]   # µm per pixel (the ruler measurement); the fit's own value
+    return (
+        UM_PER_PX,
+        consol,
+        fieldmod,
+        fitfield,
+        lagsearch,
+        ndimage,
+        resolve,
+        skeletonize,
+        skelgraph,
+        thin,
+        time_module,
+        vstats,
+    )
+
+
+@app.cell
+def _(INK, np):
+    from matplotlib.collections import LineCollection
+    from matplotlib.colors import ListedColormap
+
+
+    def od_picture(ax, od, valid, title=None):
+        """The mean optical density as a picture: vessels dark, the tissue light, no data white."""
+        _shown = np.where(valid, od, np.nan)
+        _low, _high = np.nanpercentile(_shown, [1, 99.5]) if valid.any() else (0.0, 1.0)
+        ax.imshow(_shown, cmap="gray_r", vmin=_low, vmax=_high, interpolation="nearest")
+        ax.set_xticks([])
+        ax.set_yticks([])
+        ax.grid(False)
+        if title:
+            ax.set_title(title, loc="left")
+
+
+    def overlay(ax, mask, color, alpha=0.9):
+        """Paint the pixels of a boolean mask in one color."""
+        ax.imshow(np.ma.masked_where(~mask, mask.astype(float)), cmap=ListedColormap([color]), vmin=0, vmax=1,
+                  alpha=alpha, interpolation="nearest")
+
+
+    def draw_paths(ax, paths, color, width=1.2, **options):
+        """Draw (n, 2) paths of (x, y) points; color is one color or one per path."""
+        _segments = [np.asarray(_path, float)[:, :2] for _path in paths if len(_path) >= 2]
+        if _segments:
+            ax.add_collection(LineCollection(_segments, colors=color, linewidths=width, **options))
+
+
+    def export_paths(network):
+        """Every edge of a fitted network (limbusmap's export format) as one path from its first node to its second."""
+        _nodes = np.asarray(network["nodes"], float).reshape(-1, 2)
+        return [np.vstack([_nodes[_edge["u"]], np.asarray(_edge["xy"], float)[:, :2], _nodes[_edge["vv"]]])
+                for _edge in network["export"]]
+
+
+    def mark_places(ax, network):
+        """Junctions (dots), T-contacts (rings), crossings (yellow rings) of a network after the continuity stage."""
+        _junctions = np.array([_j["p"] for _j in network["junctions"] if _j["kind"] == "junction"]).reshape(-1, 2)
+        _contacts = np.array([_j["p"] for _j in network["junctions"] if _j["kind"] == "t-contact"]).reshape(-1, 2)
+        _crossings = np.array([_x["p"] for _x in network["crossings"] if _x["kind"] in ("crossing", "contact")]).reshape(-1, 2)
+        ax.scatter(*_junctions.T, s=20, facecolor=INK, edgecolor="white", linewidth=0.7, zorder=5, label=f"junction ({len(_junctions)})")
+        ax.scatter(*_contacts.T, s=48, facecolor="white", edgecolor=INK, linewidth=1.4, zorder=5, label=f"T-contact, branch or pass-over undecided ({len(_contacts)})")
+        ax.scatter(*_crossings.T, s=64, facecolor="none", edgecolor="#eda100", linewidth=2.0, zorder=5, label=f"crossing ({len(_crossings)})")
+        ax.legend(loc="lower left", fontsize=7.5, frameon=True, framealpha=0.85, edgecolor="none")
+    return draw_paths, export_paths, mark_places, od_picture, overlay
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## 18 · The fit's inputs
+
+    The fit reads three pictures of one stabilized burst, all in the anchor fixation's frame:
+
+    - **The mean optical density** (`field_od`): the density of §13, divided by a fixed gamma of 0.8, averaged over the frames that are fitted. Vessels are dark lines in the light; the darker, the more blood the light crossed. This is the anatomy, and it shows every vessel the camera resolves, whether blood moves in it or not.
+    - **The residual video** (`residual_video`): from each pixel's density its mean is subtracted, and then its running mean over 9 frames (within each fixation). What is left is what changes faster than about a third of a second: red cells and the gaps between them passing through the vessels, and camera noise everywhere. The speed of the cells is read from this video (§28).
+    - **The residual variance** (`field_vz`): how much the residual video varies at each pixel, as a log against the quiet pixels of §11, in units of their robust spread. It is large where blood flows and about 0 on tissue, so it marks perfused vessels; on a wide vessel it is largest along the walls.
+
+    Only the fixations whose average matches the anchor's are used (correlation of the vessel-scale structure 0.5 or more), and only fixations of 10 frames or more. **The field** (`field_valid`) is the set of pixels the fit may use: those with data in at least 60 % of the fitted frames (and in 40 of them, or 80 %), where the background fit of §12 holds; gaps up to 8 px wide are closed. These rules, and the arithmetic, are the session pipeline's: `limbusmap.field.from_notebook` calls the functions that its patch and merge steps run on each tile, here with the whole frame as one tile.
+
+    | Output | Shape · type | Content |
+    |---|---|---|
+    | `field_od` | `(rows, columns)` · `float32` | mean optical density, 0 outside the field |
+    | `field_vz` | same · `float32` | residual variance in noise units |
+    | `field_valid` | same · `bool` | the field |
+    | `residual_video` | `(fitted frames, rows, columns)` · `float16` | the residual video, 0 where a frame has no data |
+    """)
+    return
+
+
+@app.cell
+def _(
+    aligned_fixation_averages,
+    anchor,
+    anchor_to_reference,
+    fieldmod,
+    final_background_fits,
+    fixations,
+    fps,
+    frame_shape,
+    gated_indices,
+    mo,
+    od_picture,
+    plt,
+    quiet_pixels,
+    stabilized_fixations,
+    temporal_frame,
+):
+    annotation_input = fieldmod.from_notebook(dict(
+        anchor=anchor, fixations=fixations, anchor_to_reference=anchor_to_reference,
+        aligned_fixation_averages=aligned_fixation_averages, frame_shape=frame_shape,
+        stabilized_fixations=stabilized_fixations, temporal_frame=temporal_frame, gated_indices=gated_indices,
+        final_background_fits=final_background_fits, quiet_pixels=quiet_pixels))
+    _used = ", ".join(f"{_n} ({_c:.2f})" for _n, (_c, _on) in enumerate(zip(annotation_input["fix_cc"], annotation_input["on_anchor"])) if _on)
+    print(f"Fixations on the anchor (correlation with it): {_used}")
+    mo.stop(not annotation_input["ok"], mo.md(f"**Nothing to annotate:** {annotation_input['why']}."))
+    field_od = annotation_input["od"]
+    field_vz = annotation_input["vz"]
+    field_valid = annotation_input["valid"]
+    residual_video = annotation_input["Hv"]
+    print(f"Fitted frames: {len(residual_video)} ({len(residual_video) / fps:.1f} s); "
+          f"the field: {field_valid.mean() * 100:.0f}% of the frame, {field_valid.sum() / 1e6:.2f} megapixels")
+
+    _figure, _axes = plt.subplots(1, 3, figsize=(15, 4.6), constrained_layout=True)
+    od_picture(_axes[0], field_od, field_valid, "Mean optical density (vessels dark)")
+    _image = _axes[1].imshow(field_vz, cmap="magma", vmin=-2, vmax=8, interpolation="nearest")
+    _axes[1].set_title("Residual variance, noise units (where blood moves)", loc="left")
+    _figure.colorbar(_image, ax=_axes[1], shrink=0.8)
+    _axes[2].imshow(field_valid, cmap="gray", interpolation="nearest")
+    _axes[2].set_title("The field (white): pixels the fit may use", loc="left")
+    for _axis in _axes[1:]:
+        _axis.set_xticks([])
+        _axis.set_yticks([])
+        _axis.grid(False)
+    plt.show()
+    return field_od, field_valid, field_vz, residual_video
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## 19 · A window to watch the stages
+
+    Stages 20–28 run on a window of the field, so that each one answers in seconds and a change of setting can be seen at once; §30 runs the whole chain on the whole field. The window starts on the part of the field with the most motion evidence. Move it, or make it larger (the geometry of §25 takes about 3 minutes per megapixel).
+    """)
+    return
+
+
+@app.cell
+def _(field_valid, mo):
+    window_size = mo.ui.slider(128, max(128, min(768, *field_valid.shape)), step=32, value=min(320, *field_valid.shape),
+                               label="window size (px)", show_value=True)
+    window_size
+    return (window_size,)
+
+
+@app.cell
+def _(field_od, field_valid, field_vz, fieldmod, mo, window_size):
+    _size = window_size.value
+    _y0, _x0 = fieldmod.busiest_window(dict(valid=field_valid, vz=field_vz, od=field_od), _size)
+    window_y = mo.ui.slider(0, max(1, field_valid.shape[0] - _size), step=1, value=_y0, label="top (px)", show_value=True)
+    window_x = mo.ui.slider(0, max(1, field_valid.shape[1] - _size), step=1, value=_x0, label="left (px)", show_value=True)
+    mo.hstack([window_y, window_x], justify="start")
+    return window_x, window_y
+
+
+@app.cell
+def _(
+    field_od,
+    field_valid,
+    field_vz,
+    fieldmod,
+    od_picture,
+    plt,
+    residual_video,
+    window_size,
+    window_x,
+    window_y,
+):
+    _window = fieldmod.window(dict(od=field_od, vz=field_vz, valid=field_valid, Hv=residual_video),
+                              window_y.value, window_x.value, window_size.value, window_size.value)
+    win_od, win_vz, win_valid, win_video = _window["od"], _window["vz"], _window["valid"], _window["Hv"]
+    _figure, _axis = plt.subplots(figsize=(9, 9 * field_valid.shape[0] / field_valid.shape[1]), constrained_layout=True)
+    od_picture(_axis, field_od, field_valid, f"The window: {win_od.shape[1]} × {win_od.shape[0]} px from ({window_x.value}, {window_y.value})")
+    _axis.add_patch(plt.Rectangle((window_x.value - 0.5, window_y.value - 0.5), win_od.shape[1], win_od.shape[0],
+                                  fill=False, edgecolor="#eb6834", linewidth=2))
+    plt.show()
+    return win_od, win_valid, win_video, win_vz
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## 20 · Evidence: how much each pixel looks like a vessel
+
+    A vessel is a line: across it the picture bends sharply, along it hardly at all. The fit measures this with a **ridge filter**, the sharpest bend across a line (minus the most negative eigenvalue of the Hessian, times σ² so that widths compare), at several widths (σ = 1 to 3.2 px for the density, 1.5 to 3.2 px for the variance), keeping the best width at each pixel. Each filter output is turned into **noise units** (its median and robust spread over the field), so the same threshold means the same thing in a bright or a dim recording, a short or a long one.
+
+    Two lines of evidence come out, and they answer different questions:
+
+    - **Line strength of the mean density** (`zo`): a dark line in the anatomy. A pigment streak or a fold in the sclera is a dark line too, with no blood in it.
+    - **Line strength of the residual variance** (`zv`): a line where something moves. Only blood moves in a stabilized burst.
+
+    So the density counts only where there is motion nearby: the **motion gate** opens smoothly as the variance (smoothed, and read as far into a dark region as the region is deep, since motion shows at the walls of wide vessels) rises from the gate's lower to its upper value. If the whole window shows almost no motion (defocus), the gate stays open and the density is taken on its own. The **combined evidence** `w` is the length of the vector (gated density evidence, motion evidence), capped at 12, where the density evidence is the larger of its line strength and its darkness above the tissue level (in noise units, so that the middle of a wide vessel, which is flat, counts too): the currency in which the later stages pay (§23, §24).
+
+    The fit also marks **bright gaps**: thin strips that are lighter than the tissue on both sides, between two vessels that run close together. They are cut out of the footprint, so that two neighbours are not merged into one wide vessel.
+    """)
+    return
+
+
+@app.cell
+def _(mo):
+    gate_range = mo.ui.range_slider(0.0, 4.0, step=0.1, value=[0.5, 2.0], show_value=True,
+                                    label="motion gate: closed below, open above (variance, noise units)")
+    gate_range
+    return (gate_range,)
+
+
+@app.cell
+def _(consol, gate_range, np, overlay, plt, win_od, win_valid, win_vz):
+    settings_evidence = dict(consol.P, gate=tuple(gate_range.value))
+    evidence = consol.evidence(win_od, win_vz, win_valid, settings_evidence)
+    _gate_open = evidence["motion_z99"] < 6.0
+    print(f"99th percentile of the residual variance in the window: {evidence['motion_z99']:.1f} noise units"
+          + (" (under 6: no motion to speak of, the gate stays open)" if _gate_open else ""))
+
+    _figure, _axes = plt.subplots(1, 4, figsize=(17, 4.6), constrained_layout=True)
+    for _axis, _picture, _title, _range in (
+            (_axes[0], np.clip(evidence["zo"], 0, None), "Line strength of the mean density (zo)", (0, 12)),
+            (_axes[1], np.clip(evidence["zv"], 0, None), "Line strength of the residual variance (zv)", (0, 12)),
+            (_axes[2], evidence["gate"], "Motion gate (1 = open)", (0, 1)),
+            (_axes[3], evidence["w"], "Combined evidence w; bright gaps in cyan", (0, 12))):
+        _image = _axis.imshow(np.where(win_valid, _picture, np.nan), cmap="viridis", vmin=_range[0], vmax=_range[1], interpolation="nearest")
+        _axis.set_title(_title, loc="left")
+        _axis.set_xticks([])
+        _axis.set_yticks([])
+        _axis.grid(False)
+        _figure.colorbar(_image, ax=_axis, shrink=0.75)
+    overlay(_axes[3], evidence["gap"], "#00e5ff")
+    plt.show()
+    return evidence, settings_evidence
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## 21 · The footprint: one region, so one centreline per vessel
+
+    The obvious way to annotate vessels is to trace lines: run a line detector at several widths and connect what it finds. On these pictures that fails in a particular way. A wide vessel shows as **several lines**: the line detector at a small width finds its two walls (and the residual variance is largest at the walls), at a large width its axis. Each becomes a centreline, and the network gets two or three parallel vessels where there is one, joined by false crossings.
+
+    The fit avoids this by deciding first, for every pixel, **whether it belongs to a vessel at all**. That region is the vessel footprint. Its medial axis (§22) then gives each vessel exactly one centreline, however wide it is: a region has one middle. And the footprint decides two things that line tracing has to guess: **a loop exists only where the footprint has a hole**, and **a free end exists only where the footprint has a tip**.
+
+    The footprint has two parts:
+
+    - **The solid part**: pixels whose density (above the tissue level, a low percentile over a wide window) passes a hysteresis threshold (the upper value seeds a region, the lower one lets it grow), and is at least 60 % of the darkest density within 8 px. The second rule puts the boundary on the vessel's wall whatever its darkness: the edge is where the density has fallen to half-way, for a faint vessel as for a dark one.
+    - **The line part**: one-pixel ridge lines of the combined line strength (gated density and motion), with their own hysteresis (in noise units), widened by a pixel. These carry the thin vessels that are too faint to be solid. A ridge line that runs along the wall of a solid vessel is that wall, and is dropped; one that runs into the solid part is a branch, and stays.
+
+    **Holes.** A hole in the footprint becomes a loop in the network. Noise makes small holes everywhere, so a hole stays only if it is at least `hole_area` pixels and visibly lighter inside than the vessels around it (its lightest fifth at most `hole_rel` of the density on the footprint next to it). The others are filled.
+    """)
+    return
+
+
+@app.cell
+def _(mo):
+    od_range = mo.ui.range_slider(0.01, 0.30, step=0.01, value=[0.06, 0.10], show_value=True, label="solid part: density hysteresis (low, high)")
+    z_range = mo.ui.range_slider(1.0, 10.0, step=0.5, value=[2.5, 5.0], show_value=True, label="line part: evidence hysteresis (low, high; noise units)")
+    hole_area = mo.ui.slider(0, 200, step=5, value=30, show_value=True, label="smallest hole that can be a loop (px)")
+    hole_rel = mo.ui.slider(0.2, 1.0, step=0.05, value=0.6, show_value=True, label="a loop's inside: at most this share of the density around it")
+    mo.vstack([od_range, z_range, mo.hstack([hole_area, hole_rel], justify="start")])
+    return hole_area, hole_rel, od_range, z_range
+
+
+@app.cell
+def _(
+    consol,
+    evidence,
+    hole_area,
+    hole_rel,
+    np,
+    od_picture,
+    od_range,
+    overlay,
+    plt,
+    settings_evidence,
+    win_od,
+    win_valid,
+    win_vz,
+    z_range,
+):
+    settings_footprint = dict(settings_evidence, od_lo=od_range.value[0], od_hi=od_range.value[1],
+                              z_lo=z_range.value[0], z_hi=z_range.value[1], hole_area=hole_area.value, hole_rel=hole_rel.value)
+    fit_log = {}
+    footprint = consol.footprint(evidence, win_vz, win_valid, settings_footprint, fit_log)
+    print(f"Footprint: {fit_log['footprint_frac'] * 100:.0f}% of the window (solid part {fit_log['solid_frac'] * 100:.0f}%); "
+          f"holes: {fit_log['holes_kept']} kept as loops, {fit_log['holes_filled']} filled")
+
+    _figure, _axes = plt.subplots(1, 2, figsize=(13, 6.2), constrained_layout=True)
+    od_picture(_axes[0], win_od, win_valid, "Mean optical density")
+    od_picture(_axes[1], win_od, win_valid, "The footprint (blue)")
+    overlay(_axes[1], footprint, "#2a78d6", 0.45)
+    plt.show()
+    return fit_log, footprint, settings_footprint
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## 22 · The medial axis becomes a graph
+
+    The footprint is thinned to its **skeleton**, a one-pixel line down its middle, and the skeleton is read as a graph: pixels with one neighbour are free ends, pixels with three or more are branch points (nodes), and the chains of pixels between them are edges.
+
+    A skeleton has **spurs**: every bump on the footprint's outline grows a short branch to it. A spur is no longer than the footprint is wide where it starts, which a real side branch is. So a branch that ends free is removed when it is shorter than `spur_k` times the footprint's radius at its root plus `spur_c` px; the shortest goes first, one at a time, because removing one changes the degree of its root, and a real fork must not be eaten from both sides. A branch that ends at the edge of the field is kept: there the vessel simply leaves the picture.
+
+    Left: the raw skeleton. Right: what remains after the spurs are removed (blue), over the raw skeleton (red, so the red you see is what was removed); dots are free ends.
+    """)
+    return
+
+
+@app.cell
+def _(mo):
+    spur_k = mo.ui.slider(0.0, 3.0, step=0.1, value=1.3, show_value=True, label="spur: times the root's radius")
+    spur_c = mo.ui.slider(0.0, 12.0, step=0.5, value=4.0, show_value=True, label="spur: plus px")
+    mo.hstack([spur_k, spur_c], justify="start")
+    return spur_c, spur_k
+
+
+@app.cell
+def _(
+    INK,
+    consol,
+    draw_paths,
+    footprint,
+    np,
+    od_picture,
+    plt,
+    settings_footprint,
+    skeletonize,
+    skelgraph,
+    spur_c,
+    spur_k,
+    win_od,
+    win_valid,
+):
+    settings_graph = dict(settings_footprint, spur_k=spur_k.value, spur_c=spur_c.value)
+    _raw_nodes, _raw_edges = skelgraph.trace(skeletonize(footprint))     # the first step of consol.graph_of, to show it
+    graph_nodes, graph_edges, graph_radius, field_distance, _spurs = consol.graph_of(footprint, win_valid, settings_graph)
+    _degrees = skelgraph.degrees(graph_nodes, graph_edges)
+    print(f"Raw skeleton: {len(_raw_edges)} edges; {_spurs} spurs removed; {len(graph_edges)} edges and "
+          f"{int((_degrees >= 3).sum())} branch points left, {int((_degrees == 1).sum())} free ends")
+
+    _figure, _axes = plt.subplots(1, 2, figsize=(13, 6.2), constrained_layout=True)
+    od_picture(_axes[0], win_od, win_valid, f"Raw skeleton of the footprint ({len(_raw_edges)} edges)")
+    draw_paths(_axes[0], [_edge["path"] for _edge in _raw_edges], "#2a78d6", 1.0)
+    od_picture(_axes[1], win_od, win_valid, f"After removing {_spurs} spurs (removed in red)")
+    draw_paths(_axes[1], [_edge["path"] for _edge in _raw_edges], "#e34948", 1.6)
+    draw_paths(_axes[1], [_edge["path"] for _edge in graph_edges], "#2a78d6", 1.6)
+    _ends = np.array([graph_nodes[_n]["xy"] for _n in np.flatnonzero(_degrees == 1)]).reshape(-1, 2)
+    _axes[1].scatter(*_ends.T, s=14, color=INK, zorder=4)
+    plt.show()
+    return field_distance, graph_edges, graph_nodes, graph_radius, settings_graph
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## 23 · Free ends: a vessel that fades is joined up again
+
+    Blood does not stop in the middle of the tissue: a vessel that seems to end inside the picture has gone out of focus, dived deeper, or become too faint for a few pixels, and continues. The footprint breaks there, and the vessel falls into two pieces with a free end each.
+
+    So every free end inside the field (more than 8 px from its edge) **looks ahead** for the vessel it belongs to: the cheapest path through the combined evidence (cost 1 / (0.25 + w) per pixel) to another part of the footprint, or to the edge of the field, within `bridge_reach` px and a cone of about 53° around the direction the vessel was heading. The path must be nearly straight (at most 1.35 times the straight distance, plus 2 px), not lead back into its own branch, and the evidence along the gap must hold up: a mean of at least `bridge_z` noise units, its weakest fifth at least 30 % of that, and its total shortfall from the break-even evidence (§24) less than the price of a free end. A gap of 4 px or less, within the blur, always connects. Accepted paths are added to the footprint, and §22 runs again.
+
+    Cyan: the bridges found; dots: free ends that look ahead.
+    """)
+    return
+
+
+@app.cell
+def _(mo):
+    bridge_reach = mo.ui.slider(10, 80, step=5, value=40, show_value=True, label="farthest reach (px)")
+    bridge_z = mo.ui.slider(0.0, 4.0, step=0.1, value=1.2, show_value=True, label="least mean evidence along the gap (noise units)")
+    mo.hstack([bridge_reach, bridge_z], justify="start")
+    return bridge_reach, bridge_z
+
+
+@app.cell
+def _(
+    INK,
+    bridge_reach,
+    bridge_z,
+    consol,
+    draw_paths,
+    evidence,
+    field_distance,
+    footprint,
+    graph_edges,
+    graph_nodes,
+    graph_radius,
+    ndimage,
+    np,
+    od_picture,
+    overlay,
+    plt,
+    settings_graph,
+    skelgraph,
+    win_od,
+    win_valid,
+):
+    settings_bridges = dict(settings_graph, bridge_reach=float(bridge_reach.value), bridge_z=bridge_z.value)
+    _bridges, _count = consol.extend_free_ends(graph_nodes, graph_edges, footprint, evidence, win_valid, graph_radius, field_distance, settings_bridges)
+    # as consol.fit does: the bridges join the footprint, its holes are judged again, and the graph is made again
+    if _count:
+        footprint_bridged = footprint | ndimage.binary_dilation(_bridges, iterations=1) & win_valid
+        footprint_bridged, _, _ = consol.fill_holes(footprint_bridged, evidence, win_valid, settings_bridges)
+        bridged_nodes, bridged_edges, _, bridged_distance, _ = consol.graph_of(footprint_bridged, win_valid, settings_bridges)
+    else:
+        footprint_bridged, bridged_nodes, bridged_edges, bridged_distance = footprint, graph_nodes, graph_edges, field_distance
+    _degrees = skelgraph.degrees(graph_nodes, graph_edges)
+    _looking = [graph_nodes[_n]["xy"] for _n in np.flatnonzero(_degrees == 1)
+                if consol.sample(field_distance, graph_nodes[_n]["xy"][None])[0] > settings_bridges["edge_margin"]]
+    print(f"{len(_looking)} free ends inside the field looked ahead; {_count} bridges accepted; "
+          f"{len(bridged_edges)} edges after the graph is made again")
+
+    _figure, _axis = plt.subplots(figsize=(7.5, 7.5), constrained_layout=True)
+    od_picture(_axis, win_od, win_valid, f"{_count} bridges (cyan)")
+    draw_paths(_axis, [_edge["path"] for _edge in graph_edges], "#2a78d6", 1.2)
+    overlay(_axis, ndimage.binary_dilation(_bridges), "#00c2d6")
+    _axis.scatter(*np.array(_looking).reshape(-1, 2).T, s=16, color=INK, zorder=4)
+    plt.show()
+    return (
+        bridged_distance,
+        bridged_edges,
+        bridged_nodes,
+        footprint_bridged,
+        settings_bridges,
+    )
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## 24 · Junctions merged, and every piece priced
+
+    **Close junctions are one.** Where a branch leaves a wide vessel, or two vessels cross, the medial axis often has two branch points a few pixels apart, joined by a short edge that is no vessel at all. Two branch points closer along the network than `max(7 px, merge_k × the footprint's radius)` are merged into one at the middle of the edge between them. This runs before and after the pricing.
+
+    **Pricing: stubs and eyelets must pay for themselves.** The skeleton is still too generous. Noise leaves short branches that end free (**stubs**) and tiny loops around holes that survived (**eyelets**), and each looks like a vessel to the pixels under it. Both are rare in tissue: a vessel ends inside the field only where it fades from view (§23), and a capillary loop is far larger than a few pixels around. So the fit asks of every piece whether **the evidence along it pays for what it adds to the description of the network**, and minimises the description length
+
+    $$E = -\sum_{\text{centreline px}} (w - e_0) \;+\; p_\text{edge}\cdot\#\text{edges} \;+\; p_\text{end}\cdot\#\text{free ends in the field} \;+\; p_\text{loop}\cdot\#\text{small loops}$$
+
+    - each centreline pixel earns its evidence `w` less the break-even level `e0`: a pixel of a real vessel earns, a pixel of noise costs;
+    - each edge costs `edge_price`, each free end inside the field `end_price`, and each small loop `loop_price` (charged in full for a loop of up to 100 px around, and not at all from 250 px: a capillary mesh is not an eyelet);
+    - an edge whose median evidence is above 9 is never removed, and a branch with a free end must also be at least 25 px longer than the footprint's radius at its root.
+
+    One move removes one edge, when that lowers `E`: when the edge's evidence above break-even is less than the prices its removal saves (itself, its free ends, the loop it closes). The most favourable removal goes first, and the search repeats, because each removal changes its neighbours' degrees. Raising a price removes more pieces of that kind; lowering `e0` lets weaker evidence pay.
+
+    Blue: the network that remains. Removed: orange, a branch with a free end; purple, an edge of a small loop; red, another weak edge.
+    """)
+    return
+
+
+@app.cell
+def _(mo):
+    merge_k = mo.ui.slider(0.5, 3.0, step=0.1, value=1.5, show_value=True, label="merge junctions closer than this × radius")
+    break_even = mo.ui.slider(0.0, 8.0, step=0.25, value=3.0, show_value=True, label="e0: evidence per px to break even")
+    edge_price = mo.ui.slider(0, 100, step=5, value=30, show_value=True, label="price of an edge")
+    end_price = mo.ui.slider(0, 200, step=5, value=80, show_value=True, label="price of a free end")
+    loop_price = mo.ui.slider(0, 150, step=5, value=60, show_value=True, label="price of a small loop")
+    mo.vstack([mo.hstack([merge_k, break_even], justify="start"), mo.hstack([edge_price, end_price, loop_price], justify="start")])
+    return break_even, edge_price, end_price, loop_price, merge_k
+
+
+@app.cell
+def _(
+    INK,
+    break_even,
+    bridged_distance,
+    bridged_edges,
+    bridged_nodes,
+    consol,
+    draw_paths,
+    edge_price,
+    end_price,
+    evidence,
+    fit_log,
+    footprint_bridged,
+    loop_price,
+    merge_k,
+    ndimage,
+    np,
+    od_picture,
+    plt,
+    settings_bridges,
+    skelgraph,
+    win_od,
+    win_valid,
+):
+    settings_priced = dict(settings_bridges, merge_k=merge_k.value, e0=break_even.value, edge_price=float(edge_price.value),
+                           end_price=float(end_price.value), loop_price=float(loop_price.value))
+    priced_log = dict(fit_log)
+    footprint_radius = ndimage.distance_transform_edt(footprint_bridged)
+    # the order of consol.fit: merge close junctions, price, merge again, join the chains left at nodes of degree 2
+    _nodes, _edges, _merged = consol.merge_junctions(list(bridged_nodes), list(bridged_edges), footprint_radius, settings_priced)
+    _nodes, _edges, removed_pieces = consol.consolidate(_nodes, _edges, evidence, footprint_radius, bridged_distance, settings_priced, priced_log)
+    _nodes, _edges, _merged_again = consol.merge_junctions(_nodes, _edges, footprint_radius, settings_priced)
+    priced_nodes, priced_edges = skelgraph.merge_deg2(_nodes, _edges)
+    _degrees = skelgraph.degrees(priced_nodes, priced_edges)
+    print(f"Junctions merged: {_merged + _merged_again}. Removed by price: {len(removed_pieces)} "
+          f"({priced_log['removed_free_end_branches']} branches with a free end, {priced_log['removed_loop_edges']} loop edges). "
+          f"Left: {len(priced_edges)} edges, {int((_degrees >= 3).sum())} junctions, {int((_degrees == 1).sum())} ends")
+
+    _figure, _axis = plt.subplots(figsize=(7.5, 7.5), constrained_layout=True)
+    od_picture(_axis, win_od, win_valid, f"Priced network: {len(priced_edges)} edges kept, {len(removed_pieces)} removed")
+    draw_paths(_axis, [_edge["path"] for _edge in priced_edges], "#2a78d6", 1.6)
+    for _piece in removed_pieces:
+        _color = "#eb6834" if _piece["free"] else "#6250d6" if _piece["loop"] > 0 else "#e34948"
+        draw_paths(_axis, [_piece["path"]], _color, 2.2)
+    _junctions = np.array([priced_nodes[_n]["xy"] for _n in np.flatnonzero(_degrees >= 3)]).reshape(-1, 2)
+    _axis.scatter(*_junctions.T, s=16, facecolor="white", edgecolor=INK, linewidth=0.7, zorder=5)
+    plt.show()
+
+    if removed_pieces:
+        print("The removed pieces, most favourable removal first:")
+        print(f"{'length px':>10s} {'evidence above e0':>18s} {'free ends':>10s} {'loop share':>11s}")
+        for _piece in removed_pieces[:12]:
+            print(f"{consol.SG.length(_piece['path']):10.0f} {_piece['S']:18.1f} {_piece['free']:10d} {_piece['loop']:11.2f}")
+    return footprint_radius, priced_edges, priced_log, priced_nodes, settings_priced
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## 25 · Geometry: the centreline on the axis, the diameter from the cross-section
+
+    The skeleton runs down the middle of the footprint, which is not quite the middle of the vessel: the footprint's outline is ragged, and a branch pulls the skeleton towards it. Each edge is therefore smoothed along its length (more for wide vessels) and then **moved onto the symmetry axis of its cross-section**: at every point the density across the vessel is read, and the centre is put where the profile is most nearly its own mirror image (twice, at most 2 px sideways, with the move faded out towards the nodes so they stay put). Pixels of another vessel's footprint are left out of the profile, so a neighbour does not pull the axis.
+
+    **The diameter** comes from the same cross-sections: each is fitted by the chord of a cylinder (the path length of light through a round vessel) **blurred by the optics**, on a linear background, over a grid of radii and centre offsets. The blur is not assumed: every edge wide enough to tell width from blur (radius 3.5 px or more) is fitted with each of seven blurs, and the 70th percentile of the blurs they choose is used for the thinner ones. Below about 20 µm the width in the picture is the blur's, not the vessel's; §27 deals with that.
+
+    This stage takes most of the fit's time (about 3 minutes per megapixel); it has no sliders. The colours give the fitted diameter in µm.
+    """)
+    return
+
+
+@app.cell
+def _(
+    UM_PER_PX,
+    bridged_distance,
+    consol,
+    evidence,
+    footprint_bridged,
+    footprint_radius,
+    np,
+    od_picture,
+    plt,
+    priced_edges,
+    priced_log,
+    priced_nodes,
+    settings_priced,
+    win_od,
+    win_valid,
+    win_vz,
+):
+    _log = dict(priced_log)
+    _geometry = consol.fit_geometry(priced_nodes, priced_edges, np.asarray(win_od, np.float32), footprint_radius,
+                                    footprint_bridged, win_valid, settings_priced, _log)
+    window_fit = consol.to_export(priced_nodes, _geometry, win_vz, evidence, bridged_distance, settings_priced)
+    window_fit["log"] = _log
+    print(f"Blur of the mean picture (optics, depth and what is left of the motion): {_log['blur_sharp']:.2f} px (σ), measured on {_log['blur_edges']} wide edges "
+          f"({'measured' if _log['blur_edges'] >= 3 else 'too few to measure: the default is used'})")
+
+    _diameters = [2 * UM_PER_PX * float(np.median(_g["r"])) for _g in _geometry]
+    _figure, _axes = plt.subplots(1, 2, figsize=(14, 6.2), width_ratios=(1.4, 1), constrained_layout=True)
+    od_picture(_axes[0], win_od, win_valid, "Fitted centrelines and diameters (band = fitted width)")
+    _norm = plt.Normalize(0, max(40.0, float(np.percentile(_diameters, 95)) if _diameters else 40.0))
+    for _g, _d in zip(_geometry, _diameters):
+        _xy = np.asarray(_g["xy"], float)
+        if len(_xy) < 2:
+            continue
+        _tangent = np.gradient(_xy, axis=0)
+        _tangent /= np.linalg.norm(_tangent, axis=1, keepdims=True) + 1e-9
+        _normal = np.column_stack([-_tangent[:, 1], _tangent[:, 0]])
+        _band = np.vstack([_xy + _g["r"][:, None] * _normal, (_xy - _g["r"][:, None] * _normal)[::-1]])
+        _axes[0].fill(*_band.T, color=plt.cm.plasma(_norm(_d)), alpha=0.45, linewidth=0)
+        _axes[0].plot(*_xy.T, color=plt.cm.plasma(_norm(_d)), linewidth=1.0)
+    _axes[0].set_xlim(-0.5, win_od.shape[1] - 0.5)
+    _axes[0].set_ylim(win_od.shape[0] - 0.5, -0.5)
+    _figure.colorbar(plt.cm.ScalarMappable(norm=_norm, cmap="plasma"), ax=_axes[0], shrink=0.75, label="fitted diameter (µm)")
+    _lengths = [consol.SG.length(np.asarray(_g["xy"], float)) * UM_PER_PX / 1000 for _g in _geometry]
+    _axes[1].hist(_diameters, bins=np.arange(0, max(_diameters + [40]) + 4, 3.26 * 2), weights=_lengths, color="#2a78d6")
+    _axes[1].axvline(20, color="#898781", linestyle="--", linewidth=1)
+    _axes[1].text(20.5, _axes[1].get_ylim()[1] * 0.92, "below: width is the blur's", color="#52514e", fontsize=8)
+    _axes[1].set_xlabel("fitted diameter (µm)")
+    _axes[1].set_ylabel("length of centreline (mm)")
+    _axes[1].set_title("Fitted diameters, weighted by length", loc="left")
+    plt.show()
+    return (window_fit,)
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## 26 · Continuity: junction, crossing or T-contact?
+
+    The network so far is the medial axis of one flat region, so it is **planar**: wherever two vessels overlap in the picture it has a node, and both vessels are cut there. But vessels lie at different depths and pass over one another. This stage reads the planar graph as the projection of vessels that may cross, and decides at every node which of its arms belong to the same vessel.
+
+    - **Arms.** Every edge end at a node is an arm. Each arm is described where it is clean, from where it has left the other vessels at its node (a thin vessel leaving a wide one at a shallow angle stays inside it for a long way): its position and direction, its width, its contrast (peak density), the sharpness of its edges (deeper vessels are blurred more), its motion level, and the direction its blood flows (from the residual video).
+    - **Pairing.** For two arms of one node, a log-odds that they are one vessel running on: a constant, less penalties for bending, for a sideways offset, for a change of width, of contrast and of sharpness, of motion level, and for flow that runs in on both arms (or out on both), plus a bonus when the blood comes in on one and leaves on the other. The weights were fitted on synthetic eyes with exact truth (`limbusmap/weights.json`). Every way of pairing the arms of a node is tried, and the one with the largest total is taken. At a node of four arms, once one pair runs straight on, the other two are taken as one vessel passing on weaker evidence. Two three-arm nodes a short way apart (a thin vessel crossing a wide one at an angle) are read as one four-arm place.
+    - **Jumps.** An arm that nothing at its own node continues may be continued by an arm across a gap: across a wide vessel, or along a stretch that two vessels share.
+    - **What it decides.** A node whose arms all pair up is a **crossing**: each pair becomes one vessel through it, and the place is recorded as a point where two vessels pass, not as a node. A node that keeps three arms or more is a **junction** (a branching), and a pair at it is the trunk the others branch from.
+    - **What stays undecided: T-contacts.** A thin arm that ends on a much wider vessel which runs straight on (radius at most `t_r` of the trunk's, the trunk bending less than 20°) may be a branch, or a vessel passing over or under the trunk whose far side is hidden. Nothing in these pictures tells them apart: the absorption a thin vessel adds on top of a dark trunk, and the motion of its cells under the trunk, are below the noise (tested on the synthetic eyes, no better than chance). Such a node is kept as a junction and **marked**, and the map shows it as a ring.
+
+    The picker below chooses which cues the pairing may read, with the weights fitted for that set; leaving out motion or depth shows what they contribute. Colours: one per vessel after the stage.
+    """)
+    return
+
+
+@app.cell
+def _(mo):
+    cues = mo.ui.dropdown(
+        options={"geometry only": ("geom",), "geometry, width": ("geom", "width"),
+                 "geometry, width, depth": ("geom", "width", "depth"),
+                 "geometry, width, depth, motion": ("geom", "width", "depth", "motion")},
+        value="geometry, width, depth, motion", label="cues the pairing reads")
+    t_ratio = mo.ui.slider(0.2, 0.8, step=0.05, value=0.45, show_value=True, label="T-contact: arm radius at most this share of the trunk's")
+    mo.hstack([cues, t_ratio], justify="start")
+    return cues, t_ratio
+
+
+@app.cell
+def _(
+    SERIES,
+    cues,
+    draw_paths,
+    export_paths,
+    mark_places,
+    np,
+    od_picture,
+    plt,
+    resolve,
+    t_ratio,
+    win_od,
+    win_valid,
+    win_video,
+    win_vz,
+    window_fit,
+):
+    settings_continuity = dict(use=cues.value, t_r=t_ratio.value)
+    continuity, continuity_state = resolve.resolve(window_fit, win_od, win_vz, win_valid, Hv=win_video, p=settings_continuity)
+    _log = continuity["log"]
+    print(f"Nodes looked at: {_log['clusters']}; {_log['pairs']} pairs of arms taken as one vessel; "
+          f"{_log['crossings']} crossings ({_log['offset_crossings']} of them from two nodes), {_log['jumps']} jumps; "
+          f"{_log['junctions'] - _log['t_contacts']} junctions and {_log['t_contacts']} T-contacts remain; "
+          f"{len(window_fit['export'])} fitted pieces become {_log['vessels']} vessels")
+
+    _figure, _axis = plt.subplots(figsize=(8, 8), constrained_layout=True)
+    od_picture(_axis, win_od, win_valid, "Vessels after the continuity stage (one colour per vessel)")
+    _paths = export_paths(continuity)
+    _colors = [SERIES[(7 * _v) % len(SERIES)] for _v in continuity["vessel_of_edge"]]
+    draw_paths(_axis, _paths, _colors, 2.0)
+    for _jump in continuity["jumps"]:
+        _axis.plot(*np.asarray(_jump["path"]).T, color="white", linestyle=":", linewidth=1.5)
+    mark_places(_axis, continuity)
+    plt.show()
+
+    # one place in detail: the node with the most arms, and the log-odds of every pair of its arms
+    _clusters = [_c for _c in continuity_state["clusters"] if _c.get("scores")]
+    if _clusters:
+        _busiest = max(_clusters, key=lambda _c: (len(_c["arms"]), len(_c["pairs"])))
+        _taken = {tuple(sorted(_p[:2])) for _p in _busiest["pairs"]}
+        print(f"\nThe node at ({_busiest['centre'][0]:.0f}, {_busiest['centre'][1]:.0f}) with {len(_busiest['arms'])} arms: "
+              f"log-odds that two arms are one vessel (> 0: more likely than not)")
+        print(f"{'arms':>6s} {'log-odds':>9s} {'bend °':>7s} {'offset/r':>9s} {'width':>6s} {'contrast':>9s} {'sharpness':>10s} {'flow':>5s}  taken")
+        for (_i, _j), (_z, _f) in sorted(_busiest["scores"].items(), key=lambda _item: -_item[1][0]):
+            print(f"{_i:>2d}–{_j:<3d} {_z:9.2f} {max(_f['bend'], _f['turn']):7.0f} {_f['latn']:9.2f} {np.exp(_f['dw']):6.2f}× "
+                  f"{np.exp(_f['dpeak']):8.2f}× {np.exp(_f['dflank']):9.2f}× {('agrees' if _f['flow'] > 0 else 'against' if _f['flow'] < 0 else '–'):>7s}"
+                  f"  {'yes' if (_i, _j) in _taken else ''}")
+    return (settings_continuity,)
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## 27 · The thin-vessel cut: vessels under 10 µm are left out
+
+    **Why the fitted width cannot decide.** Below about 20 µm the width of a vessel in these pictures is the width of the blur, not of the vessel: the blurred-cylinder fit of §25 then takes its smallest radius whatever the vessel, and every thin vessel's profile is about 6 px (20 µm) wide at half its height. What is left of the diameter is **how dark the line is against its two sides** (the line contrast: the curvature of the density across the path, scale-normalised, the largest over five widths). For a vessel narrower than the blur it grows as the square of the diameter, and on the synthetic eyes it does: contrast = 9.4 × 10⁻⁵ × d^1.87 (`limbusmap/thin_calib.json`). So every piece gets an **equivalent diameter**: its fitted diameter from 20 µm up, below that the diameter of the vessels that typically show its contrast.
+
+    **Why 10 µm.** 10 µm is about the finest vessel this camera resolves (about 3 px at half height): post-capillary venules and precapillary arterioles. Below it are capillaries, about one red cell (7.7 µm) wide, which a person cannot follow in these pictures either. They are traced only in patches, and the nodes they make with the network are mostly not real branchings, so they cut real vessels into pieces. Leaving them out makes the vessels that remain longer and the junctions steadier: on the recordings it removes about 5 % of the traced length and raised the agreement of junctions between overlapping windows from 0.66 to 0.73.
+
+    **How.** The continuity stage runs, pieces below the cutoff are taken out, a node left with two arms is dissolved (its two pieces become one), and the stage runs again on what is left, so that a junction or T-contact that only a thin vessel made is gone and the arms are paired afresh. This repeats until nothing more falls below the cutoff. It is a blunt cut: depth and focus change the contrast as much as the diameter does, and a deep 13 µm vessel can look like a sharp 9 µm one.
+
+    Red dashes: pieces cut. The colours give each vessel's equivalent diameter.
+    """)
+    return
+
+
+@app.cell
+def _(mo):
+    cutoff_um = mo.ui.slider(0, 30, step=1, value=10, show_value=True, label="cutoff (µm, equivalent diameter)")
+    cutoff_um
+    return (cutoff_um,)
+
+
+@app.cell
+def _(
+    UM_PER_PX,
+    cutoff_um,
+    draw_paths,
+    export_paths,
+    mark_places,
+    np,
+    od_picture,
+    plt,
+    settings_continuity,
+    thin,
+    win_od,
+    win_valid,
+    win_video,
+    win_vz,
+    window_fit,
+):
+    window_network, _state, _info = thin.cut(window_fit, win_od, win_vz, win_valid, float(cutoff_um.value), Hv=win_video, p=settings_continuity)
+    _sources = list(window_network["vessel_d_from"].values())
+    print(f"Cut at {cutoff_um.value} µm: {_info['n_dropped']} pieces ({_info['dropped_px'] * UM_PER_PX / 1000:.2f} mm) in {_info['passes']} passes; "
+          f"{len(set(window_network['vessel_of_edge']))} vessels left, diameter from the fitted width for {_sources.count('width')}, "
+          f"from contrast for {_sources.count('contrast')}")
+
+    _figure, _axis = plt.subplots(figsize=(8, 8), constrained_layout=True)
+    od_picture(_axis, win_od, win_valid, f"After the cut at {cutoff_um.value} µm")
+    _norm = plt.Normalize(cutoff_um.value, max(40.0, cutoff_um.value + 10.0))
+    _d = window_network["vessel_d_um"]
+    draw_paths(_axis, export_paths(window_network), [plt.cm.viridis(_norm(_d.get(_v, np.nan))) for _v in window_network["vessel_of_edge"]], 2.2)
+    draw_paths(_axis, [_x["path"] for _x in _info["dropped"]], "#e34948", 1.6, linestyles="dashed")
+    mark_places(_axis, window_network)
+    _figure.colorbar(plt.cm.ScalarMappable(norm=_norm, cmap="viridis"), ax=_axis, shrink=0.7, label="equivalent diameter (µm)")
+    plt.show()
+    return (window_network,)
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## 28 · Speed and direction of the red cells
+
+    Read the residual video (§18) along a vessel's centreline, frame by frame, and stack the lines: that is a **kymograph**, position along the vessel across, time down. Red cells and the plasma gaps between them travel along the vessel, so they draw **slanted streaks**, and the slant is the speed: a streak that moves `v` px along the vessel in one frame has slope `v` px per frame. The direction of the slant is the direction of flow.
+
+    The speed is found by a **lag search**: for every trial speed `v` (−12 to +12 px per frame, in steps of 0.1) each row of the kymograph is compared with the row `lag` frames later, shifted by `v × lag` (lags of 1 to 3 frames), and the correlation is averaged. The best `v` is the speed; the **direction confidence** is how far its correlation stands above the best one of the opposite sign. A speed and direction are **reported** when the confidence is above 0.05, the speed between 0.3 and 9.5 px per frame (above 9.5 px a cell has moved more than the search can follow from frame to frame, and the speed aliases), and the vessel at least 14 px long.
+
+    The statistics (`vstats`) read the speed again with an estimator that avoids a bias of the search: interpolating a row between pixels averages its noise, which inflates the correlation at fractional shifts and makes speeds lock to whole numbers ± 0.2 px per frame. It correlates at whole-pixel shifts and interpolates the correlation instead, and gives a bootstrap interval over 1 s blocks, the spread over time, and the speed along 60 px stretches of a long vessel. The tables report that speed; flow direction is given as a heading, in degrees counter-clockwise from the +x axis of the picture.
+
+    Pick a vessel: its kymograph, with the reported slope drawn over it, and the lag search's correlation against trial speed.
+    """)
+    return
+
+
+@app.cell
+def _(UM_PER_PX, fitfield, fps, mo, vstats, win_od, win_valid, win_video, window_network):
+    window_vessels = fitfield.vessels(window_network, win_video)
+    window_rows, _ = vstats.vessel_rows(window_vessels, window_network, win_od, win_valid, win_video, fps, um=UM_PER_PX)
+    _rows = {_r["vessel"]: _r for _r in window_rows}
+    _long = sorted((_v for _v in window_vessels if len(_v["path"]) >= 14),
+                   key=lambda _v: (not _rows[_v["id"]]["speed_reportable"], -len(_v["path"])))
+    _options = {}
+    for _v in _long:
+        _r = _rows[_v["id"]]
+        _speed = f"{_r['speed_um_s']:.0f} µm/s" if _r["speed_reportable"] else "no reportable speed"
+        _options[f"vessel {_v['id']}: {_r['length_mm'] * 1000:.0f} µm, {_speed}"] = _v["id"]
+    vessel_pick = mo.ui.dropdown(options=_options, value=next(iter(_options), None), label="vessel")
+    vessel_pick
+    return vessel_pick, window_rows, window_vessels
+
+
+@app.cell
+def _(
+    INK,
+    UM_PER_PX,
+    draw_paths,
+    fps,
+    lagsearch,
+    mo,
+    np,
+    od_picture,
+    plt,
+    vessel_pick,
+    win_od,
+    win_valid,
+    win_video,
+    window_rows,
+    window_vessels,
+):
+    mo.stop(vessel_pick.value is None, mo.md("No vessel is long enough for a speed."))
+    _vessel = next(_v for _v in window_vessels if _v["id"] == vessel_pick.value)
+    _row = next(_r for _r in window_rows if _r["vessel"] == vessel_pick.value)
+    _kymograph = lagsearch.kymograph(win_video, _vessel["path"], 1.0)
+    _best, _score, _, _scores = lagsearch.lag_search(_kymograph, vmax=12.0)
+    _trial = np.arange(-12.0, 12.0 + 1e-9, 0.1)
+
+    _figure, _axes = plt.subplots(1, 3, figsize=(16, 4.8), width_ratios=(1, 1.3, 1), constrained_layout=True)
+    od_picture(_axes[0], win_od, win_valid, f"Vessel {_vessel['id']}: start ●, end ▲")
+    draw_paths(_axes[0], [_vessel["path"]], "#eb6834", 2.4)
+    _axes[0].plot(*_vessel["path"][0], "o", color=INK)
+    _axes[0].plot(*_vessel["path"][-1], "^", color=INK)
+    _shown = _kymograph[: min(len(_kymograph), 200)]
+    _limit = float(np.percentile(np.abs(_shown), 99)) or 1.0
+    _axes[1].imshow(_shown, cmap="gray", vmin=-_limit, vmax=_limit, aspect="auto", interpolation="nearest")
+    _axes[1].set_xlabel("position along the vessel, start → end (px)")
+    _axes[1].set_ylabel("fitted frame")
+    _axes[1].set_title("Kymograph (residual video along the centreline)", loc="left")
+    _axes[1].grid(False)
+    if _row["speed_reportable"]:
+        # lines of the reported slope, v px along the vessel per frame, through three points of the first frame
+        _v = _row["speed_px_frame"]
+        for _start in np.linspace(0, _shown.shape[1], 5)[1:-1]:
+            _axes[1].plot([_start, _start + _v * (len(_shown) - 1)], [0, len(_shown) - 1], color="#eb6834", linewidth=2.0, linestyle="--")
+        _axes[1].set_xlim(-0.5, _shown.shape[1] - 0.5)
+        _axes[1].set_ylim(len(_shown) - 0.5, -0.5)
+    _axes[2].plot(_trial, _scores, color="#2a78d6")
+    _axes[2].axvline(_best, color="#eb6834", linewidth=1)
+    _axes[2].axvline(0, color="#898781", linewidth=0.6)
+    _axes[2].set_xlabel("trial speed (px per frame, + = towards the end)")
+    _axes[2].set_ylabel("correlation")
+    _axes[2].set_title("Lag search", loc="left")
+    plt.show()
+    _speed = (f"{_row['speed_um_s']:.0f} µm/s ({_row['speed_px_frame']:+.2f} px per frame; 95% interval "
+              f"{_row['speed_lo_um_s']:.0f}–{_row['speed_hi_um_s']:.0f} µm/s), heading {_row['heading_deg']:.0f}°"
+              if _row["speed_reportable"] else "not reportable")
+    print(f"Vessel {_vessel['id']}: {_row['length_mm'] * 1000:.0f} µm long, diameter {_row['d_um']:.1f} µm ({_row['d_class']}); "
+          f"speed {_speed}; direction confidence {_row['speed_conf']:.3f}")
+    if "speed_along" in _vessel:
+        _middles, _speeds = _vessel["speed_along"]
+        print("Speed along 60 px stretches (µm/s): " + ", ".join(f"{_s:.0f} at {_m * UM_PER_PX:.0f} µm" for _m, _s in zip(_middles, _speeds)))
+    return
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## 29 · The window's network, and its numbers per vessel
+
+    The result of stages 20–28 on the window: every vessel drawn with its width class, coloured by its red-cell speed (grey: no reportable speed) with arrows in the direction of flow; junctions, T-contacts and crossings marked. The table has one row per vessel (the full set of columns is described in `limbusmap/vstats.py`, `COLUMNS`); click a column to sort.
+    """)
+    return
+
+
+@app.cell
+def _(UM_PER_PX, mark_places, np, od_picture, plt):
+    VESSEL_COLUMNS = {"vessel": "vessel", "length_mm": "length (mm)", "d_um": "diameter (µm)", "d_class": "diameter class",
+                      "speed_um_s": "speed (µm/s)", "speed_lo_um_s": "speed 2.5%", "speed_hi_um_s": "speed 97.5%",
+                      "heading_deg": "flow heading (°)", "speed_reportable": "speed reportable", "tort_dm": "tortuosity (arc/chord)",
+                      "flow_pl_s": "flow (pL/s)", "touches_border": "touches the edge"}
+
+
+    def vessel_table(rows):
+        """The main numbers of each vessel, rounded, for display."""
+        _table = []
+        for _row in rows:
+            _entry = {}
+            for _key, _label in VESSEL_COLUMNS.items():
+                _value = _row.get(_key)
+                if isinstance(_value, (float, np.floating)):
+                    _value = None if not np.isfinite(_value) else round(float(_value), 3 if _key == "length_mm" else 1)
+                elif isinstance(_value, np.bool_):
+                    _value = bool(_value)
+                _entry[_label] = _value
+            _table.append(_entry)
+        return _table
+
+
+    def network_figure(od, valid, network, vessels, rows, title, width=9.0):
+        """The network over the mean density: width by diameter class, color by speed, arrows along the flow."""
+        _rows = {_r["vessel"]: _r for _r in rows}
+        _speeds = [_r["speed_um_s"] for _r in rows if _r["speed_reportable"]]
+        _norm = plt.Normalize(0, float(np.percentile(_speeds, 95)) if _speeds else 1.0)
+        _figure, _axis = plt.subplots(figsize=(width, width * valid.shape[0] / valid.shape[1]), constrained_layout=True)
+        od_picture(_axis, od, valid, title)
+        for _vessel in vessels:
+            _row = _rows[_vessel["id"]]
+            _path = np.asarray(_vessel["path"])
+            _line = {"measured": 3.0, "provisional": 2.2}.get(_row["d_class"], 1.4)
+            _color = plt.cm.plasma(_norm(_row["speed_um_s"])) if _row["speed_reportable"] else "#9c9c9c"
+            _axis.plot(*_path.T, color="white", linewidth=_line + 1.2, solid_capstyle="round", zorder=2)
+            _axis.plot(*_path.T, color=_color, linewidth=_line, solid_capstyle="round", zorder=3)
+            if _row["speed_reportable"] and len(_path) >= 30:
+                _step = max(40, len(_path) // 3)
+                for _i in range(_step // 2, len(_path) - 6, _step):
+                    _a, _b = (_path[_i], _path[_i + 5]) if _row["speed_px_frame"] > 0 else (_path[_i + 5], _path[_i])
+                    _axis.annotate("", xy=_b, xytext=_a, arrowprops=dict(arrowstyle="-|>", color="#0b0b0b", lw=0.8, mutation_scale=9), zorder=4)
+        mark_places(_axis, network)
+        _figure.colorbar(plt.cm.ScalarMappable(norm=_norm, cmap="plasma"), ax=_axis, shrink=0.6, label="red-cell speed (µm/s)")
+        _scale = 200 / UM_PER_PX
+        _axis.plot([valid.shape[1] - _scale - 12, valid.shape[1] - 12], [valid.shape[0] - 12] * 2, color="#0b0b0b", linewidth=3)
+        _axis.text(valid.shape[1] - _scale / 2 - 12, valid.shape[0] - 18, "200 µm", ha="center", fontsize=8)
+        return _figure
+    return network_figure, vessel_table
+
+
+@app.cell
+def _(
+    mo,
+    network_figure,
+    plt,
+    vessel_table,
+    win_od,
+    win_valid,
+    window_network,
+    window_rows,
+    window_vessels,
+):
+    network_figure(win_od, win_valid, window_network, window_vessels, window_rows, f"The window's network: {len(window_vessels)} vessels", 8.0)
+    plt.show()
+    mo.ui.table(vessel_table(window_rows), selection=None, page_size=15, label="Vessels of the window")
+    return
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## 30 · The whole field, as the pipeline runs it
+
+    The same chain on the whole field, with the pipeline's settings (the sliders above are for the window only), through the pipeline's own entry points: `consol.fit` (stages 20–25 in one call), `thin.cut` at 10 µm (stages 26 and 27), `fitfield.vessels` and `vstats.analyse` (stage 28 and the statistics of the network). This is what `python -m limbusmap` does with each burst after merging its tiles, and the session map is made of these networks.
+
+    It takes about 3 minutes per megapixel of field for the fit (a whole 1920 × 1200 frame: 6–8 minutes, and a few GB of memory). Switch it off to skip it. The tables are written to `annotation/<burst folder>/` in the working directory: `vessels.csv` (one row per vessel), `junctions.csv`, `network.json` and `profiles.npz`, as the pipeline writes them for each burst.
+    """)
+    return
+
+
+@app.cell
+def _(mo):
+    whole_field = mo.ui.switch(value=True, label="annotate the whole field")
+    whole_field
+    return (whole_field,)
+
+
+@app.cell
+def _(
+    Path,
+    UM_PER_PX,
+    consol,
+    field_od,
+    field_valid,
+    field_vz,
+    fitfield,
+    fps,
+    mo,
+    network_figure,
+    plt,
+    residual_video,
+    target_folder,
+    thin,
+    time_module,
+    vessel_table,
+    vstats,
+    whole_field,
+):
+    mo.stop(not whole_field.value, mo.md("The whole field is not annotated (switched off)."))
+    _start = time_module.time()
+    _fit = consol.fit(field_od, field_vz, field_valid)
+    _fit_time = time_module.time() - _start
+    field_network, _, _cut = thin.cut(_fit, field_od, field_vz, field_valid, 10.0, Hv=residual_video)
+    field_vessels = fitfield.vessels(field_network, residual_video)
+    field_statistics = vstats.analyse(field_vessels, field_network, field_od, field_valid, residual_video, fps, um=UM_PER_PX, name=target_folder.name)
+    _log, _net = field_network["log"], field_statistics["network"]
+    _area = field_valid.sum() * (UM_PER_PX / 1000) ** 2
+    print(f"Fit {_fit_time:.0f} s, everything {time_module.time() - _start:.0f} s. Field {_area:.2f} mm²: {len(_fit['export'])} fitted pieces; "
+          f"cut at 10 µm: {_cut['n_dropped']} pieces; {len(field_vessels)} vessels, {_log['junctions'] - _log['t_contacts']} junctions, "
+          f"{_log['t_contacts']} T-contacts, {_log['crossings'] + _log['contacts']} crossings")
+    _speed = _net["speed"]
+    print(f"Length {sum(_r['length_mm'] for _r in field_statistics['rows']):.1f} mm ({_net['length_density_mm_mm2']:.1f} mm per mm²); "
+          f"speed reportable for {_speed['reportable']} vessels ({_speed['length_share'] * 100:.0f}% of the length), "
+          f"median {_speed['median_um_s'] or float('nan'):.0f} µm/s (the frame rate allows up to {_speed['aliasing_limit_um_s']:.0f} µm/s)")
+    if field_statistics["rows"]:
+        _out = Path("annotation") / target_folder.name
+        vstats.write(field_statistics, field_vessels, str(_out))
+        print(f"Tables written to {_out.resolve()}")
+    network_figure(field_od, field_valid, field_network, field_vessels, field_statistics["rows"], f"The whole field: {len(field_vessels)} vessels", 12.0)
+    plt.show()
+    mo.ui.table(vessel_table(field_statistics["rows"]), selection=None, page_size=20, label="Vessels of the whole field")
+    return field_network, field_statistics, field_vessels
 
 
 if __name__ == "__main__":
