@@ -10,8 +10,10 @@ So a segmenter can be rewritten, replaced or added without touching the app.
 
 ## Using one
 
-In the Review tab, select a burst and a stabilization method (stabilize it
-first), choose a **Segmenter** and press **Find vessels**. Progress appears in
+The segmenters are off by default (the Review tab's vessels come from
+limbusmap); tick **Use the earlier segmenters** under its Vessels panel to
+bring them back. Then, in the Review tab, select a burst and a stabilization
+method (stabilize it first), choose a **Segmenter** and press **Find vessels**. Progress appears in
 the log below; **Cancel** stops it. Each segmenter keeps its own result for
 each stabilization result, so switching the dropdown switches overlays
 instantly — handy for comparing two. The status line warns when an overlay was
