@@ -31,6 +31,17 @@ is interrupted continues where it stopped (finished steps are not repeated). The
 tiles, the residual video: several GB per 20 s burst) are deleted once a burst is through, unless `--keep`.
 `--video` also writes each burst's annotated playback; give it on the first run (a burst processed without it has
 no stabilised frames left to play back, and is skipped with a warning until it is processed again).
+`fit/network.json` holds the burst's network for viewers (every vessel's centreline, radius, diameter, speed and
+reportability, and the meeting points by kind) in the field's pixels.
+
+`--keep-steps` also keeps every step of the processing in `bursts/<burst>/steps/`, about 8 MB per burst: the raw and
+stabilised frames, the gating timeline, the mean optical density and residual-variance maps, the evidence maps, the
+footprint parts, and each stage of the graph (skeleton, traced, pruned, extended, merged, priced, geometry,
+continuity, thin cut, speed) as vector layers. `steps/steps.json` lists them in order, each with a one-line
+explanation, its key parameters and its numbers; `limbusmap/steps.py` writes them, and the recorder's Analysis tab
+shows them. Give it on the first run: the preprocessing steps need the stabilised frames, which are deleted once a
+burst is through. `--no-map` processes the bursts only (no map, no `session.json`; the recorder's Find vessels uses
+it), and `--redo` deletes the named bursts' earlier outputs first.
 
 Pixel scale: 3.26 µm per pixel (the ruler measurement in `docs/synthetic_conjunctiva_anatomy.md` §1.3).
 
@@ -95,7 +106,8 @@ twice the time.
 
 `test_session_synthetic.py` runs two overlapping bursts of the synthetic eye through the whole chain and checks the
 registration and the recovered vessels against the truth; `test_register.py` checks the joint registration on fields
-cut from one image with known offsets.
+cut from one image with known offsets; `test_steps.py` checks `--keep-steps` on a small synthetic field through the
+real fit (seconds).
 
 <!-- protocol -->
 ## Recording a session for a map (one page)

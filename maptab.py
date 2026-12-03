@@ -17,6 +17,10 @@
                per-vessel stretches (stretches.csv) linked to the map, the
                statistics of the map (network.json) and of each burst
                (bursts/<burst>/stats/), and each burst's annotated playback
+    bursts     one burst (or a few) processed without a map, with every
+               step kept (`--no-map --keep-steps`), for the Review tab's
+               vessel network and the Analysis tab: queued here, behind a
+               quick map, so that one analysis runs at a time
 
 Everything shown is read from the files limbusmap writes; nothing of the
 analysis runs in the recorder's own process.
@@ -846,6 +850,10 @@ class TableModel(QtGui.QStandardItemModel):
 
 
 class MapTab(QtWidgets.QWidget):
+    bursts_line = QtCore.pyqtSignal(str)                # a line of a running burst job's log
+    bursts_done = QtCore.pyqtSignal(str, list, int)     # folder, bursts, exit code (-1: cancelled)
+    env_ready = QtCore.pyqtSignal()                     # the check of the map's packages is done (env says how)
+
     def __init__(self, main, installed=False, child_flags=(), parent=None):
         super().__init__(parent)
         self.main = main
@@ -856,6 +864,7 @@ class MapTab(QtWidgets.QWidget):
         self.job = None
         self.pending_quick = None       # the newest burst waiting for a quick map
         self.held = None                # a full build suspended while a quick map runs
+        self.pending_bursts = []        # (folder, [burst names], redo) waiting to be processed with their steps
         self.folder = None              # the session folder the tab shows
         self.data = None                # what is loaded in the viewer
         self.selected = None
@@ -960,6 +969,12 @@ class MapTab(QtWidgets.QWidget):
         self.video_check.setChecked(settings().value("map/video", False, type=bool))
         self.video_check.toggled.connect(lambda on: settings().setValue("map/video", on))
         lay.addWidget(self.video_check)
+        self.steps_check = QtWidgets.QCheckBox("keep every step for the Analysis tab")
+        self.steps_check.setToolTip("limbusmap --keep-steps: each burst's intermediate fields and graphs\n"
+                                    "(about 10-40 MB per burst), shown step by step on the Analysis tab")
+        self.steps_check.setChecked(settings().value("map/keep_steps", True, type=bool))
+        self.steps_check.toggled.connect(lambda on: settings().setValue("map/keep_steps", on))
+        lay.addWidget(self.steps_check)
         row = QtWidgets.QHBoxLayout()
         self.progress = QtWidgets.QProgressBar()
         self.progress.setTextVisible(True)
@@ -1094,7 +1109,8 @@ class MapTab(QtWidgets.QWidget):
             self.env_label.setStyleSheet(f"color: {BAD};")
             self._banner(f"Vessel map unavailable: {what} Fix: {fix}", BAD)
         self._update_buttons()
-        if problem is None and self.pending_quick:
+        self.env_ready.emit()
+        if problem is None and (self.pending_quick or self.pending_bursts):
             self._start_next()
 
     # ---- the session ----
@@ -1207,6 +1223,8 @@ class MapTab(QtWidgets.QWidget):
             self._show_folder(os.path.dirname(burst))
             self._start("quick", [self.folder, "-o", self.out_dir(), "--quick", short(burst),
                                   "--threads", str(QUICK_THREADS)], burst=short(burst))
+        elif self.pending_bursts and self.held is None:
+            self._start_bursts(*self.pending_bursts.pop(0))
         elif self.held is not None:
             job, self.held = self.held, None
             self._show_folder(job.args[0])
@@ -1226,7 +1244,56 @@ class MapTab(QtWidgets.QWidget):
         args = [self.folder, "-o", self.out_dir(), "--threads", str(FULL_THREADS)]
         if self.video_check.isChecked():
             args.append("--video")
+        if self.steps_check.isChecked():
+            args.append("--keep-steps")
         self._start("full", args)
+
+    # ---- bursts for the Review and Analysis tabs ----
+    def request_bursts(self, folder, names, redo=False):
+        """these bursts of `folder` processed with every step kept, no map:
+        after a quick map that waits, one job at a time"""
+        folder = os.path.abspath(folder)
+        if self.bursts_state(folder, names[0]) is None:
+            self.pending_bursts.append((folder, list(names), bool(redo)))
+        self._start_next()
+        self._update_buttons()
+
+    def bursts_state(self, folder, name):
+        """'running', 'waiting' or None for a burst of `folder`"""
+        key = os.path.normcase(os.path.abspath(folder))
+        j = self.job
+        if j is not None and j.kind == "bursts" and os.path.normcase(j.folder) == key and name in j.names:
+            return "running"
+        if any(os.path.normcase(f) == key and name in n for f, n, _ in self.pending_bursts):
+            return "waiting"
+        return None
+
+    def cancel_bursts(self, folder, name):
+        key = os.path.normcase(os.path.abspath(folder))
+        before = len(self.pending_bursts)
+        self.pending_bursts = [p for p in self.pending_bursts if not (os.path.normcase(p[0]) == key and name in p[1])]
+        if len(self.pending_bursts) != before:
+            self.bursts_done.emit(folder, [name], -1)
+        if self.bursts_state(folder, name) == "running":
+            self.job.cancel()
+        self._update_buttons()
+
+    def _start_bursts(self, folder, names, redo):
+        out = os.path.join(folder, "limbusmap")
+        os.makedirs(out, exist_ok=True)
+        args = [folder, "-o", out, "--bursts", *names, "--no-map", "--keep-steps", "--threads", str(FULL_THREADS)]
+        if redo:
+            args.append("--redo")
+        job = MapJob("bursts", args, self.python, self.child_flags, self)
+        job.folder, job.names = folder, list(names)
+        job.line.connect(self._job_line)
+        job.done.connect(lambda code, j=job: self._job_done(j, code))
+        self.job = job
+        self.log.appendPlainText(f"--- {datetime.now():%H:%M:%S} limbusmap {' '.join(args)}")
+        self.progress.setRange(0, 0)
+        self.progress.setFormat(f"processing {', '.join(names)} with its steps…")
+        job.start()
+        self._update_buttons()
 
     def _start(self, kind, args, burst=None):
         os.makedirs(self.out_dir(), exist_ok=True)
@@ -1249,6 +1316,8 @@ class MapTab(QtWidgets.QWidget):
 
     def _job_line(self, ln):
         self.log.appendPlainText(ln)
+        if self.job is not None and self.job.kind == "bursts":
+            self.bursts_line.emit(ln)
         if self.job is None or self.job.kind != "full":
             return
         m = re.match(r"\[(\d+)/(\d+)\] (\S+)", ln)
@@ -1283,6 +1352,11 @@ class MapTab(QtWidgets.QWidget):
                                  f" after {took:.0f} s{pause}")
         if job.kind == "quick":
             self._quick_done(job, code)
+        elif job.kind == "bursts":
+            self.progress.setFormat("bursts processed" if code == 0 else "cancelled" if code == -1 else "stopped: see the log")
+            self.bursts_done.emit(job.folder, job.names, int(code))
+            if self.folder and os.path.normcase(job.folder) == os.path.normcase(self.folder):
+                self._fill_bursts()
         else:
             self.progress.setFormat("done" if code == 0 else "cancelled: Build again to continue"
                                     if code == -1 else "stopped: see the log")
@@ -1332,7 +1406,7 @@ class MapTab(QtWidgets.QWidget):
         busy = self.capturing()
         self.session_box.active()
         self._capture_pause(busy)
-        if not busy and (self.pending_quick or self.held) and self.env is None:
+        if not busy and (self.pending_quick or self.held or self.pending_bursts) and self.env is None:
             self._start_next()
 
     def _capture_pause(self, on):
@@ -1351,6 +1425,7 @@ class MapTab(QtWidgets.QWidget):
         """the window closes: leave no analysis running"""
         self.timer.stop()
         self.pending_quick = None
+        self.pending_bursts = []
         jobs, self.held, self.job = (self.held, self.job), None, None
         for job in jobs:
             if job is not None:

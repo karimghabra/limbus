@@ -6,8 +6,11 @@
     quick   one burst's quick mean (quick.py) placed on the map so far: the coverage map with the new burst
             outlined, in OUT/quick/
 
+    bursts  (--no-map) only the bursts through burst.py: each burst's network and statistics, no map; the session's
+            map and session.json are left as they are
+
 OUT/session.json holds what was done: per burst its steps, runtimes and peak memory; the registration; the islands."""
-import os, sys, json, time, glob
+import os, sys, json, time, glob, shutil
 import numpy as np
 from . import burst as BU, register as RG, sessionmap as SM, quick as QK
 
@@ -106,19 +109,36 @@ def summary_lines(rec, bursts):
     return L
 
 
-def run_full(session, out, names=None, video=False, keep=False, log=print):
-    t0 = time.time(); dirs = find_bursts(session)
+def _process_bursts(session, out, names, video, keep, log, keep_steps=False, redo=False):
+    dirs = find_bursts(session)
     if names: dirs = [d for d in dirs if short(d) in names or os.path.basename(d) in names]
-    if not dirs: raise SystemExit(f"no burst folders (burst_*) with TIFF frames in {session}")
+    if not dirs: raise SystemExit(f"no burst folders (burst_*) with TIFF frames in {session}" + (f" named {' '.join(names)}" if names else ""))
     os.makedirs(os.path.join(out, "bursts"), exist_ok=True)
     log(f"{len(dirs)} bursts in {session}")
     res = []
     for i, d in enumerate(dirs):
-        n = short(d); log(f"[{i + 1}/{len(dirs)}] {n}")
-        try: r = BU.process(d, os.path.join(out, "bursts", n), video=video, keep=keep, log_fn=log)
+        n = short(d); log(f"[{i + 1}/{len(dirs)}] {n}"); bd = os.path.join(out, "bursts", n)
+        if redo and os.path.isdir(bd):
+            log(f"  {n}: processed again from its frames (its earlier outputs are deleted)"); shutil.rmtree(bd, ignore_errors=True)
+        try: r = BU.process(d, bd, video=video, keep=keep, log_fn=log, keep_steps=keep_steps)
         except Exception as e: r = dict(name=n, ok=False, why=f"{type(e).__name__}: {e}")
         res.append(r)
         log(f"  {n}: {('ok' + (' (WARNING: ' + r['warning'] + ')' if r.get('warning') else '')) if r.get('ok') else 'NOT USED: ' + str(r.get('why'))} ({r.get('t_s', 0) / 60:.1f} min this run" + (f", {r.get('vessels')} vessels" if r.get("vessels") else "") + ")")
+    return res
+
+
+def run_bursts(session, out, names=None, video=False, keep=False, log=print, keep_steps=False, redo=False):
+    """the bursts only (each one's network, statistics and, with keep_steps, its steps), no map"""
+    t0 = time.time(); res = _process_bursts(session, out, names, video, keep, log, keep_steps, redo)
+    log(""); log(f"bursts done in {(time.time() - t0) / 60:.1f} min")
+    for b in res:
+        st = ("ok" + (f" (WARNING: {b['warning']})" if b.get("warning") else "")) if b.get("ok") else "NOT USED: " + str(b.get("why"))
+        log(f"  {b['name']}: {st}; {b.get('vessels') or 0} vessels -> {os.path.join(out, 'bursts', b['name'])}")
+    return dict(bursts=res, t_s=round(time.time() - t0, 1), mode="bursts")
+
+
+def run_full(session, out, names=None, video=False, keep=False, log=print, keep_steps=False, redo=False):
+    t0 = time.time(); res = _process_bursts(session, out, names, video, keep, log, keep_steps, redo)
     fields = _load_fields(out, [r["name"] for r in res], log)
     rec = make_map(out, fields, log) if fields else dict(islands=[], why="no burst produced a field")
     rec.update(session=os.path.abspath(session), bursts=res, t_s=round(time.time() - t0, 1), mode="full")

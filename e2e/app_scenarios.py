@@ -19,7 +19,9 @@ amount, through the app's own grab thread, preview, writers and analysis:
   review       bursts and videos open and play in the Review tab
   stabilize    translation and non-rigid, run from the Review tab as separate
                analysis processes, recover the known drift
-  vessels      each built-in segmenter finds vessels and draws its overlay
+  vessels      the Review tab finds vessels with limbusmap by default; with
+               "Use the earlier segmenters" each earlier segmenter finds
+               vessels and draws its overlay
   live view    with no GPU, "Stabilize the live view" says it needs one and
                switches itself off; with one, it locks on
   map          a patient session: each burst saved into its folder gets a
@@ -28,13 +30,17 @@ amount, through the app's own grab thread, preview, writers and analysis:
                with the burst's result in words; the Map tab builds the
                full map with playbacks, shows it, selects a vessel by
                clicking it, and plays a burst's playback
+  analysis     Find vessels on the Review tab runs limbusmap on a burst
+               (a burst recorded meanwhile drops no frame) and draws its
+               network; the Analysis tab pages through every step of it,
+               keeping the view, with a second step beside it
   camera       if a Basler camera is plugged in: it connects through pylon and
                records a short video and burst (skipped otherwise)
   closing      the window closes, leaving no process behind
 
 usage: python e2e/app_scenarios.py [--work DIR] [--keep] [--pause]
                                    [--report FILE] [--expect-installed]
-                                   [--only map]
+                                   [--only {map,analysis}]
 
 The Start-menu shortcut "LIMBUS Self-Test" runs this with --pause. Exit code
 0 when every check passes; a JSON report of each check goes to --report.
@@ -63,7 +69,7 @@ ap.add_argument("--report", help="write a JSON report of every check here")
 ap.add_argument("--expect-installed", action="store_true",
                 help="fail, rather than skip, the checks that only apply to an installed copy")
 ap.add_argument("--timeout", type=float, default=90, help="minutes before giving up (default 90)")
-ap.add_argument("--only", choices=["map"],
+ap.add_argument("--only", choices=["map", "analysis"],
                 help="run only these scenarios (with the environment, the replay camera and closing)")
 ARGS = ap.parse_args()
 
@@ -88,6 +94,7 @@ INSTALLED = cr.INSTALLED or ARGS.expect_installed
 INSTALL_ROOT = os.path.dirname(APP) if cr.INSTALLED else None
 W, H, MARGIN, N, FPS = 1024, 768, 48, 60, 30.0
 VESSELMAP_FIELD = (240, 320)          # (h, w) of the scene vesselmap is run on
+ANALYSIS_FIELD = (384, 512)           # (h, w) of the scene Find vessels runs limbusmap on (minutes, not tens)
 JOB_TIMEOUT_S = 20 * 60
 
 results = []
@@ -757,6 +764,23 @@ def use_scene(scene, label):
 
 @step("find vessels")
 def find_vessels(panel):
+    tab = win.review
+    check(not tab.legacy and tab.segmentation is None and tab.net_panel.isVisibleTo(tab),
+          "the Review tab finds vessels with limbusmap by default")
+    tab.legacy_check.setChecked(True)
+    pump(0.3)
+    if not check(tab.legacy and tab.legacy_panel.isVisibleTo(tab) and tab.segmentation is not None,
+                 "Use the earlier segmenters brings them back"):
+        return
+    try:
+        earlier_segmenters(panel)
+    finally:
+        tab.legacy_check.setChecked(False)
+        pump(0.3)
+    check(tab.segmentation is None and tab.net_panel.isVisibleTo(tab), "and switching it off returns to limbusmap")
+
+
+def earlier_segmenters(panel):
     segment(win.review, panel, "stabilization_mask")
     # vesselmap fits every vessel as a spline: thorough, and slow on a CPU
     # (most of an hour for a full frame), so it gets a small field of view of
@@ -839,6 +863,19 @@ def real_camera():
               f"{len(tifs)} TIFFs and a manifest saved")
 
 
+def capture_burst(n):
+    """one burst of n frames with the camera in view; its burst_finished info"""
+    done = []
+    win.cam_thread.burst_finished.connect(done.append)
+    win.burst_unit.setCurrentIndex(0)
+    win.burst_frames.setValue(n)
+    win._burst_clicked()
+    wait_for(lambda: done and not win.bursting, 120)
+    win.cam_thread.burst_finished.disconnect(done.append)
+    pump(0.3)
+    return done[0] if done else {}
+
+
 @step("map")
 def session_map():
     """A patient session with the replay camera: the quick map after each
@@ -866,15 +903,7 @@ def session_map():
     n = int(2 * FPS)
 
     def capture():
-        done = []
-        win.cam_thread.burst_finished.connect(done.append)
-        win.burst_unit.setCurrentIndex(0)
-        win.burst_frames.setValue(n)
-        win._burst_clicked()
-        wait_for(lambda: done and not win.bursting, 120)
-        win.cam_thread.burst_finished.disconnect(done.append)
-        pump(0.3)
-        return done[0] if done else {}
+        return capture_burst(n)
 
     first = capture()
     check(os.path.dirname(first.get("directory", "")) == session, "the burst is saved in the session folder")
@@ -932,8 +961,106 @@ def session_map():
         shown = dlg.view.pixmap() is not None and not dlg.view.pixmap().isNull()
         dlg.done(0)
         check(shown, "it plays in the app")
+    steps = os.path.join(session, "limbusmap", "bursts", cr.maptab.short(first["directory"]), "steps", "steps.json")
+    check(os.path.isfile(steps), "the full map keeps every step of its bursts for the Analysis tab")
     box.end_session()
     check(win.output_dir == root, "ending the session restores the recordings folder")
+
+
+@step("analysis")
+def analysis():
+    """Find vessels on the Review tab (limbusmap on one burst of a small field,
+    every step kept) while another burst is recorded, then every step in the
+    Analysis tab."""
+    rv, mt, at = win.review, win.map_tab, win.analysis_tab
+    h, w = ANALYSIS_FIELD
+    y0, x0 = (H - h) // 2, (W - w) // 2
+    if not check(use_scene(frames[:, y0:y0 + h, x0:x0 + w], "Replay (e2e, analysis field)"),
+                 f"the replay camera streams a {w}x{h} field"):
+        return
+    try:
+        find_and_page(rv, mt, at)
+    finally:
+        win.tabs.setCurrentIndex(0)
+        check(use_scene(frames, "Replay (e2e)"), "back to the full field")
+
+
+def find_and_page(rv, mt, at):
+    wait_for(lambda: mt.env != "checking", 300)
+    if mt.env is not None:
+        what, fix = mt.env if isinstance(mt.env, tuple) else (str(mt.env), "")
+        if INSTALLED:
+            check(False, "the installation can run limbusmap", f"{what} {fix}")
+        else:
+            skip("analysis", f"{what} Fix: {fix}")
+        check("cannot run" in rv.net_status.text(), "the Review tab says why vessels cannot be found",
+              rv.net_status.text())
+        return
+    n = int(2 * FPS)
+    burst = capture_burst(n).get("directory")
+    if not check(bool(burst), "a burst to analyse"):
+        return
+    win.tabs.setCurrentWidget(rv)
+    rv.refresh(select=burst)
+    pump(0.5)
+    if not check(rv.net_btn.isEnabled(), "Find vessels is ready", rv.net_status.text()):
+        return
+    rv.net_btn.click()
+    check(wait_for(lambda: mt.job is not None and mt.job.kind == "bursts" and mt.job.running(), 30),
+          "limbusmap starts on the burst, through the Map tab's queue")
+    check("--keep-steps" in mt.job.args and "--no-map" in mt.job.args, "with every step kept, and no map")
+    pump(1.0)
+    win.tabs.setCurrentIndex(0)
+    other = capture_burst(n)
+    paused = (mt.job is not None and mt.job.paused_s > 0) or "paused while capturing" in mt.log.toPlainText()
+    check(other.get("written") == n and other.get("dropped") == 0,
+          f"a burst recorded while limbusmap runs drops no frame ({other.get('written')} written, "
+          f"{other.get('dropped')} dropped)")
+    check(paused, "limbusmap is paused while the camera captures")
+    t0 = time.time()
+    ok = wait_for(lambda: mt.job is None and not mt.pending_bursts, JOB_TIMEOUT_S)
+    if not ok:
+        mt.cancel_bursts(os.path.dirname(burst), cr.maptab.short(burst))
+    note(f"limbusmap on the burst in {time.time() - t0:.0f} s: " + " | ".join(rv.job_log.toPlainText().splitlines()[-3:]))
+    win.tabs.setCurrentWidget(rv)
+    rv.refresh(select=burst)
+    pump(0.5)
+    if not check(ok and rv.network is not None and len(rv.network.vessels) > 0,
+                 f"the burst's network is found: {rv.net_status.text()}", rv.job_log.toPlainText()[-1500:]):
+        return
+    rv.view_combo.setCurrentIndex(rv.view_combo.findData("network"))
+    pump(0.5)
+    check(rv.view_stack.currentWidget() is rv.netview and "base" in rv.netview.layers,
+          "the Vessel network view draws it on limbusmap's stabilised mean")
+    shot(win, "review_network")
+    rv.net_steps_btn.click()
+    pump(0.5)
+    g = at.gallery
+    check(win.tabs.currentWidget() is at and g is not None and g.kind == "burst",
+          "Steps… opens the burst in the Analysis tab")
+    if not g or not g.steps:
+        return
+    missing = [e["id"] for e in g.steps if e.get("missing")]
+    check(len(g.steps) >= 23 and not missing, f"every step is kept ({len(g.steps)} steps)", ", ".join(missing))
+    drawn = 0
+    for k in range(len(g.steps)):
+        at.go(k)
+        pump(0.05)
+        drawn += "base" in at.view.layers
+    check(drawn == len(g.steps), f"each step is drawn ({drawn} of {len(g.steps)})")
+    at.go(5)
+    at.view.zoom_by(3)
+    pump(0.1)
+    t0_, c0, _ = at.view.state()
+    at.page(1)
+    t1_, c1, _ = at.view.state()
+    check(abs(t1_.m11() - t0_.m11()) < 1e-9 and abs(c1.x() - c0.x()) < 2 and abs(c1.y() - c0.y()) < 2,
+          "paging keeps the zoom and the place")
+    at.compare.setCurrentIndex(at.compare.findData(13))
+    at._show_compare()
+    pump(0.3)
+    check(at.view2.isVisible() and abs(at.view2.zoom() - at.view.zoom()) < 1e-9, "a second step beside it, in step")
+    shot(win, "analysis_steps")
 
 
 @step("closing")
@@ -985,6 +1112,7 @@ def main():
             find_vessels(panel)
         live_view(info.get("cuda", False))
         session_map()
+        analysis()
     real_camera()
     closing()
 

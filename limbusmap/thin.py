@@ -8,7 +8,8 @@ the vessels below a cutoff.
     prune(F, drop)         the fitted network without the pieces in `drop`: nodes left with two arms are dissolved
                            (their two pieces become one), pieces left hanging between nothing are removed
 
-Ported from the junction/continuity stage prototype (thin.py: the 10 um cut, calibrated in thin_calib.json), unchanged apart from package imports."""
+Ported from the junction/continuity stage prototype (thin.py: the 10 um cut, calibrated in thin_calib.json), unchanged apart
+from package imports and the recorder hook of cut() (steps.py)."""
 import numpy as np
 from scipy import ndimage as ndi
 from . import graphx as GX
@@ -173,7 +174,7 @@ def prune(F, drop, stub=15.0, smooth=True):
     return out
 
 
-def cut(F, od, vz, valid, cutoff_um, Hv=None, p=None, by="piece", passes=4, cal=None):
+def cut(F, od, vz, valid, cutoff_um, Hv=None, p=None, by="piece", passes=4, cal=None, rec=None):
     """Junctions, crossings and vessels of the fitted network without its thin vessels. The stage is run; every piece
     of the fitted network gets an equivalent diameter (d_equiv, on its stretch clear of the nodes); pieces below the
     cutoff are taken out, nodes left with two arms are dissolved, and the stage is run again on what is left, so that
@@ -183,11 +184,14 @@ def cut(F, od, vz, valid, cutoff_um, Hv=None, p=None, by="piece", passes=4, cal=
     Returns R, S of the last run, and info: the network that was resolved (F), dropped paths, passes. R['vessel_d_um']
     is the equivalent diameter of every vessel of the result (length-weighted median over its pieces) and
     R['vessel_d_from'] says where it comes from: 'width' (fitted, 20 um and more) or 'contrast' (below; 20.0 there
-    means as dark as a 20 um vessel or darker, with a width the blur hides)."""
+    means as dark as a 20 um vessel or darker, with a width the blur hides).
+    rec: None, or a callable rec(stage, **data) handed the continuity stage of the network as fitted (first pass:
+    'continuity') and the network after the cut ('thin')."""
     from . import resolve as RS
     dropped = []; n_pass = 0; F0 = F
     while True:
         R, S = RS.resolve(F, od, vz, valid, Hv=Hv, p=p); M = measures(S); de = np.array([d_equiv(m, cal) for m in M]); Lc = np.array([max(m["Lc"], 1.0) for m in M])
+        if rec is not None and n_pass == 0: rec("continuity", R=R, S=S, d_piece=de)
         vp = vessel_of_piece(R, len(M)); pooled_d = de.copy()
         for v in np.unique(vp[vp >= 0]):
             idx = np.flatnonzero(vp == v); pooled_d[idx] = wmedian(de[idx], Lc[idx])
@@ -212,4 +216,5 @@ def cut(F, od, vz, valid, cutoff_um, Hv=None, p=None, by="piece", passes=4, cal=
     for k, e in enumerate(R["export"]):
         for s_ in e.get("src", []): dvessel[R["vessel_of_edge"][k]] = float(S["d_vessel"][s_]); dfrom[R["vessel_of_edge"][k]] = "width" if S["resolved_vessel"][s_] >= 0.5 else "contrast"
     R["vessel_d_um"] = dvessel; R["vessel_d_from"] = dfrom; R["cutoff_um"] = float(cutoff_um)
+    if rec is not None: rec("thin", R=R, dropped=dropped, passes=n_pass, cutoff_um=float(cutoff_um))
     return R, S, dict(F=F, dropped=dropped, passes=n_pass, n_dropped=len(dropped), dropped_px=float(sum(len(x["path"]) for x in dropped)))

@@ -18,6 +18,9 @@ def main(argv=None):
     ap.add_argument("--bursts", nargs="*", help="only these bursts of the session (names like 2026-11-27_11-29-57)")
     ap.add_argument("--video", action="store_true", help="also write each burst's annotated playback (H.264, slower)")
     ap.add_argument("--keep", action="store_true", help="keep the large intermediate files (raw frames, patches)")
+    ap.add_argument("--keep-steps", action="store_true", help="also keep every intermediate field and graph of each burst's processing, for a look (OUT/bursts/<burst>/steps/)")
+    ap.add_argument("--no-map", action="store_true", help="process the bursts only (each one's network and statistics), without registering them into a map")
+    ap.add_argument("--redo", action="store_true", help="process the chosen bursts again from their frames (their earlier outputs are deleted first)")
     ap.add_argument("--threads", type=int, default=6, help="thread budget for the whole run (default 6)")
     ap.add_argument("--protocol", action="store_true", help="print the recording protocol for a map and stop")
     a = ap.parse_args(argv)
@@ -33,9 +36,10 @@ def main(argv=None):
     from . import session as S, burst as BU
     BU.THREADS = max(1, a.threads)
     out = os.path.abspath(a.out or os.path.join(a.session, "limbusmap")); os.makedirs(out, exist_ok=True)
-    log = S.Log(os.path.join(out, "run.log")); log(f"=== limbusmap {'quick' if a.quick is not None else 'full'} run {time.strftime('%Y-%m-%d %H:%M:%S')} -> {out}")
+    log = S.Log(os.path.join(out, "run.log")); log(f"=== limbusmap {'quick' if a.quick is not None else 'bursts' if a.no_map else 'full'} run {time.strftime('%Y-%m-%d %H:%M:%S')} -> {out}")
     if a.quick is not None: S.run_quick(a.session, out, burst=a.quick or None, show=a.show, log=log)
-    else: S.run_full(a.session, out, names=a.bursts, video=a.video, keep=a.keep, log=log)
+    elif a.no_map: S.run_bursts(a.session, out, names=a.bursts, video=a.video, keep=a.keep, log=log, keep_steps=a.keep_steps, redo=a.redo)
+    else: S.run_full(a.session, out, names=a.bursts, video=a.video, keep=a.keep, log=log, keep_steps=a.keep_steps, redo=a.redo)
     return 0
 
 

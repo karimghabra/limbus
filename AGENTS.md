@@ -17,6 +17,10 @@ This file is the project's committed home for project-intrinsic agent knowledge:
 - Recorder Map tab and patient sessions: `maptab.py` runs limbusmap only as a subprocess (lowest priority, suspended
   while the camera captures) and shows only files limbusmap writes; a number the GUI needs goes into limbusmap's
   outputs (e.g. `geometry.json`, `quick/quick.json`). Tests: `tests/test_map_tab.py`; `e2e/app_scenarios.py --only map`.
+- Analysis tab and Review vessels (`analysistab.py`): they show only what `--keep-steps` writes (`limbusmap/steps.py`,
+  fed by the `rec=` hook in `consol.fit`/`thin.cut`) and `fit/network.json`; a new step goes into `steps.CATALOGUE`
+  and its recorder, never recomputed in the GUI. The old segmenters run only with `review/legacy_segmenters` on.
+  Fast fixture: `limbusmap/tests/steps_fixture.py`; tests `tests/test_analysis_tab.py`, `--only analysis`.
 - Notebooks are marimo files; `marimo check notebooks/<name>.py` catches names defined in two cells.
 
 ## Maintaining this file
