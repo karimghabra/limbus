@@ -27,7 +27,8 @@ def merge_deg2(nodes, edges, keep=()):
     """skelgraph.merge_deg2 with its self-loop case closed. As written, a closed ring that hangs on one node of degree 2
     (one edge from the node to itself: a vessel loop with no branch left after the fit's pricing) is 'joined' with
     itself for ever, its path doubling every pass: 167 million points and 18 GB on the first recording that had one.
-    Here a node whose two edge ends belong to the same edge is left alone; everything else is the original."""
+    Here a node whose two edge ends belong to the same edge is left alone; everything else is the original, which
+    returns new edges and leaves the ones it is given as they were."""
     keep = set(keep); changed = True
     while changed:
         changed = False; d = SG.degrees(nodes, edges); inc = {}
@@ -41,7 +42,7 @@ def merge_deg2(nodes, edges, keep=()):
                 edges = [e for k, e in enumerate(edges) if k not in ii] + [dict(a, u=ua, v=vb, path=np.vstack([pa, pb[1:]]))]
                 changed = True; break
     used = sorted({e["u"] for e in edges} | {e["v"] for e in edges}); remap = {n: i for i, n in enumerate(used)}; nodes = [nodes[n] for n in used]
-    for e in edges: e["u"] = remap[e["u"]]; e["v"] = remap[e["v"]]
+    edges = [dict(e, u=remap[e["u"]], v=remap[e["v"]]) for e in edges]     # new edges: the input is left as it was
     return nodes, edges
 
 

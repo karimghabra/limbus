@@ -6,6 +6,8 @@ import numpy as np
 
 from limbusmap import consol, skelgraph
 
+skelgraph_merge_deg2 = skelgraph.merge_deg2          # skelgraph's own, before fitfield can replace it
+
 
 def _star_with_tail():
     """A junction (node 1) with three arms; one arm goes through a node of degree 2 (node 3) to its end (node 4).
@@ -31,12 +33,16 @@ def _same(edges, snapshot):
 
 
 def test_merge_deg2_leaves_its_input_alone():
-    nodes, edges = _star_with_tail()
-    nodes0, edges0 = _snapshot(nodes, edges)
-    out_nodes, out_edges = skelgraph.merge_deg2(list(nodes), list(edges))
-    assert len(out_edges) == 3 and len(out_nodes) == 4          # node 3 joined away, node 0 dropped
-    assert _same(edges, edges0)
-    assert all(np.array_equal(n["xy"], m["xy"]) for n, m in zip(nodes, nodes0))
+    # both versions: skelgraph's own, and fitfield's, which replaces it in skelgraph once fitfield is imported (the
+    # pipeline and the notebook run that one)
+    from limbusmap import fitfield
+    for merge_deg2 in (skelgraph_merge_deg2, fitfield.merge_deg2):
+        nodes, edges = _star_with_tail()
+        nodes0, edges0 = _snapshot(nodes, edges)
+        out_nodes, out_edges = merge_deg2(list(nodes), list(edges))
+        assert len(out_edges) == 3 and len(out_nodes) == 4      # node 3 joined away, node 0 dropped
+        assert _same(edges, edges0), merge_deg2.__module__
+        assert all(np.array_equal(n["xy"], m["xy"]) for n, m in zip(nodes, nodes0))
 
 
 def test_merge_junctions_leaves_its_input_alone():
