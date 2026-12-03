@@ -6,8 +6,8 @@ shows.
               images and vector layers). The tab pages through them in the
               order of the processing, each with what it is in one line, its
               key parameters and its numbers, in the Map tab's zoom/pan
-              viewer. Every step keeps the view (zoom and position), and a
-              second viewer can show another step beside it, moving with it.
+              viewer. Every step keeps the view (zoom and position), so one
+              place can be followed through the processing.
     map       a session's map (mosaic, coverage, merged network) as a short
               gallery of its own, with its bursts' galleries a click away
     network   a burst's vessels (fit/network.json joined with the burst's

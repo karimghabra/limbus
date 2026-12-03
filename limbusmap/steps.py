@@ -198,7 +198,7 @@ def write_manifest(d):
         if sid in parts: steps.append(parts[sid])
         else:
             pre = sid in ("raw", "stabilised", "timeline", "mean_od", "residual_var")
-            steps.append(entry(sid, missing=MISSING_PRE if pre else f"not made: the fit stopped before this step ({stopped})" if stopped else MISSING_FIT))
+            steps.append(entry(sid, missing=MISSING_PRE if pre else f"not kept: the fit was stopped ({stopped})" if stopped else MISSING_FIT))
     name = os.path.basename(os.path.normpath(d))
     out = dict(version=VERSION, burst=name, canvas=canvas, um_per_px=UM, background="mean.jpg" if os.path.exists(os.path.join(sd, "mean.jpg")) else None, steps=steps)
     tmp = os.path.join(sd, "steps.json.tmp")
@@ -463,7 +463,7 @@ class Recorder:
                                        "speeds": "the per-vessel statistics' corrected estimator where they exist (stats/vessels.csv), else the fit's lag search"})
 
     def save(self, why=None):
-        """why: the fit stopped before its later stages, for what they show instead"""
+        """why: the fit was stopped, for what the stages it did not keep show instead"""
         _part(self.d, "fit", dict(self.E, _stopped=why) if why else self.E)
 
 

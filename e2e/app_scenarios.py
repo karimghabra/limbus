@@ -33,7 +33,7 @@ amount, through the app's own grab thread, preview, writers and analysis:
   analysis     Find vessels on the Review tab runs limbusmap on a burst
                (a burst recorded meanwhile drops no frame) and draws its
                network; the Analysis tab pages through every step of it,
-               keeping the view, with a second step beside it
+               keeping the view from step to step
   camera       if a Basler camera is plugged in: it connects through pylon and
                records a short video and burst (skipped otherwise)
   closing      the window closes, leaving no process behind
