@@ -62,7 +62,7 @@ def _(mo):
     - **DN** (digital number) is the camera's raw unit. **Optical density** is $B - \ln I$: how far a pixel's log brightness lies below the fitted background $B$. It is about 0 on background and positive in vessels.
     - **Quiet pixel**: a pixel whose brightness changes over time no more than the camera noise does, i.e. background.
 
-    Nothing runs when the notebook is opened: press *Run all*, or run the cells from top to bottom. On a whole 1920 × 1200 burst of 140 frames the preprocessing takes about 2½ minutes on 6 threads; the annotation of the whole field adds about 3 minutes per megapixel of field (§30).
+    Nothing runs when the notebook is opened: press *Run all*, or run the cells from top to bottom. On a whole 1920 × 1200 burst of 140 frames the preprocessing takes about 2½ minutes on 6 threads; the annotation of the whole field, off by default, adds about 3 minutes per megapixel of field when switched on (§30).
     """)
     return
 
