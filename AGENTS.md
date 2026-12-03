@@ -14,6 +14,9 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   subprocesses under memory caps (`limbusmap/burst.py`) and imports `notebooks/foundation.py` headless with two
   textual edits (`limbusmap/foundation_headless.py`): renaming `SHOW_PREVIEWS` or `workers` there breaks it.
   `python -m pytest limbusmap/tests` (the synthetic-session test takes ~10 min once, then reuses `_work/`).
+- Recorder Map tab and patient sessions: `maptab.py` runs limbusmap only as a subprocess (lowest priority, suspended
+  while the camera captures) and shows only files limbusmap writes; a number the GUI needs goes into limbusmap's
+  outputs (e.g. `geometry.json`, `quick/quick.json`). Tests: `tests/test_map_tab.py`; `e2e/app_scenarios.py --only map`.
 - Notebooks are marimo files; `marimo check notebooks/<name>.py` catches names defined in two cells.
 
 ## Maintaining this file

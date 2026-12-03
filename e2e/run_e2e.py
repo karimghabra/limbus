@@ -237,7 +237,7 @@ def run_scenarios(dest, work):
     cmd = [python, "-s", os.path.join(dest, "app", "e2e", "app_scenarios.py"), "--expect-installed",
            "--work", os.path.join(work, "scenarios"), "--report", report]
     print("$ " + " ".join(cmd), flush=True)
-    rc = subprocess.run(cmd, env=env, cwd=work, timeout=90 * 60).returncode
+    rc = subprocess.run(cmd, env=env, cwd=work, timeout=110 * 60).returncode
     try:
         with open(report, encoding="utf-8") as f:
             checks = json.load(f)["checks"]

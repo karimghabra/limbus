@@ -393,4 +393,19 @@ def write_island(fields, poses, B, out, title, Re=M.RE_UM, newest=None, log=prin
     open(os.path.join(out, "map.html"), "w", encoding="utf-8").write(HTML.format(title=title, heads=heads, plain="map_mosaic.jpg", network="map_network.jpg", legend="legend.png",
                                                                                    coverage="coverage.png", dashboard="dashboard.png", summary=summ))
     json.dump(netn, open(os.path.join(out, "network.json"), "w"), indent=1, default=float)
+    write_geometry(os.path.join(out, "geometry.json"), fields, poses, B, origin, shape, Re)
     return netn
+
+
+def write_geometry(path, fields, poses, B, origin, shape, Re=M.RE_UM):
+    """the network's geometry in the pixels of map_mosaic.jpg / map_network.jpg, for a viewer that selects vessels by
+    clicking on them: each vessel's and stretch's centreline (every 2nd point, 0.1 px), the meeting points, each burst's
+    bounding box"""
+    Mg = B["Mg"]; line = lambda P: np.round(np.asarray(P, float)[::2], 1).tolist() if len(P) > 2 else np.round(np.asarray(P, float), 1).tolist()
+    pieces = {p["id"]: p for p in Mg["pieces"]}
+    g = dict(shape=[int(shape[0]), int(shape[1])], um_per_px=UM,
+             vessels={str(v["id"]): line(v["P"]) for v in Mg["vessels"]},
+             stretches={str(s["stretch"]): line(pieces[s["stretch"]]["P"]) for s in B["stretches"] if s["stretch"] in pieces},
+             nodes=[dict(p=np.round(np.asarray(n["p"], float), 1).tolist(), kind=n["kind"]) for n in Mg["nodes"]],
+             bursts={F["name"]: [int(v) for v in _field_box(F, poses[F["name"]], origin, shape, Re)] for F in fields})
+    json.dump(g, open(path, "w"), separators=(",", ":"))

@@ -38,6 +38,8 @@ try:
 except ImportError:
     HAVE_TIFFFILE = False
 
+import maptab  # noqa: E402  the patient session and the Map tab (limbusmap)
+
 # The pylon installer sets GENICAM_GENTL64_PATH so every process loads its
 # GenTL producers, including one for CoaXPress frame grabbers. That DLL needs
 # a newer MSVC C++ runtime than the one PyQt5 has already loaded by the time
@@ -3698,6 +3700,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tabs.addTab(central, "Camera")
         self.review = ReviewTab(self)
         self.tabs.addTab(self.review, "Review")
+        self.map_tab = maptab.MapTab(self, installed=INSTALLED, child_flags=CHILD_PY_FLAGS)
+        self.tabs.addTab(self.map_tab, "Map")
         # keep group-box titles clear of their content with large fonts
         self.setStyleSheet(
             "QGroupBox { font-weight: bold; margin-top: 1.2em; }"
@@ -4108,6 +4112,7 @@ class MainWindow(QtWidgets.QMainWindow):
         out_layout.addWidget(browse)
         out_layout.addWidget(open_btn)
         side.addWidget(out_box)
+        side.addWidget(self.map_tab.session_box)
 
         side.addStretch(1)
 
@@ -5135,6 +5140,7 @@ class MainWindow(QtWidgets.QMainWindow):
         for err in result.get("errors", [])[:1]:
             msg += f"\nwrite error: {err}"
         info.setText(msg)
+        self.map_tab.burst_saved(directory)
 
     def _static_metadata(self):
         """Everything needed to reproduce this capture, saved into the
@@ -5400,6 +5406,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._sharp_worker.stop()
         self._clicker.stop()
         self.review.shutdown()
+        self.map_tab.shutdown()
         event.accept()
 
 

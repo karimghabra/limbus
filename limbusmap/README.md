@@ -23,6 +23,7 @@
 | `vessels.csv` | one row per vessel of the merged network: length, diameter and diameter class, speed, flow direction, tortuosity, and flags (`speed_provisional`, `diameter_provisional`, `across_seam`, `touches_border`); `columns.json` says what every column means |
 | `stretches.csv` | one row per burst's stretch of a vessel, with that stretch's own speed, direction and tortuosity |
 | `dashboard.png`, `network.json` | the statistics of the whole map |
+| `geometry.json` | every vessel's and stretch's centreline in the pixels of `map_mosaic.jpg`, the meeting points and each burst's box (for viewers that select vessels by clicking, such as the recorder's Map tab) |
 
 Per burst, `OUT/bursts/<burst>/` keeps the field, the fit (`fit/`), the burst's own statistics (`stats/`) and
 `log.txt`; `OUT/session.json` records every step's runtime and memory, the registration and the islands. A run that
@@ -43,7 +44,8 @@ takes the newest burst of the session (or `--quick BURST_NAME`), averages its sh
 places it on the map so far: 22 s for a 5 s strip, 75 s for a 20 s strip, 2.6 min for a 43 s strip on this machine
 (most of it reading the frames). It prints which
 earlier bursts it overlaps and writes `OUT/quick/map/coverage.png` (the new burst outlined in red) and
-`OUT/quick/map/mosaic.jpg`; `--show` opens the coverage map. A burst that overlaps nothing is reported as an island:
+`OUT/quick/map/mosaic.jpg`, and `OUT/quick/quick.json` (the result: `status` placed / first / island / unusable, a
+`message` in words, the overlapping bursts, why a burst could not be used); `--show` opens the coverage map. A burst that overlaps nothing is reported as an island:
 record a field between it and the map before the patient leaves. Bursts with no quick look yet get one on the first
 `--quick` run. The full run later reuses the frame scan.
 
@@ -76,7 +78,8 @@ venv\Scripts\python -m limbusmap "%USERPROFILE%\Documents\LIMBUS\recordings\pati
 ```
 
 The recorder writes every burst into its recordings folder; put one patient's bursts in a folder of their own (or
-pick them with `--bursts NAME ...`). The output goes to `SESSION_DIR\limbusmap` unless `-o` says otherwise. On
+pick them with `--bursts NAME ...`): the recorder's *Patient session* does that, and runs the quick look after each
+burst and the full map from its Map tab (README.md, "Patient sessions and the Map tab"). The output goes to `SESSION_DIR\limbusmap` unless `-o` says otherwise. On
 Windows the per-step memory cap is enforced by the watchdog only (no address-space limit).
 
 Time on this machine (6 threads), measured on the recordings of 2026-11-27 (1920 x 632 px strips at 59 fps): 6 min

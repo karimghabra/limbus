@@ -13,6 +13,7 @@ _work/test_session_synthetic in the repository) and reused. The bursts are the v
 (exam_G9_s5: burst_exam_NN with their _truth folders), found through LIMBUSMAP_TWIN_EXAM or linked at
 _work/twin_exam_G9_s5; the test is skipped where they are not on disk."""
 import os, sys, json, csv
+import numpy as np
 import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -51,6 +52,18 @@ def test_outputs(session):
     assert sum(r["across_seam"] == "true" for r in rows) >= 5                     # vessels joined across the seam
     assert {r["d_class"] for r in rows} <= {"measured", "provisional", "unresolved", "unknown"}
     for b in rec["bursts"]: assert b["t_s"] > 0 and b["steps_s"]                 # runtimes recorded
+    g = json.load(open(os.path.join(d, "geometry.json")))                         # centrelines for click-to-select viewers
+    assert set(g["vessels"]) == {r["vessel"] for r in rows} and sorted(g["bursts"]) == NAMES
+    h, w = g["shape"]; P = np.vstack([np.asarray(p) for p in g["vessels"].values()])
+    assert P[:, 0].min() >= -2 and P[:, 0].max() <= w + 2 and P[:, 1].min() >= -2 and P[:, 1].max() <= h + 2
+
+
+def test_quick_result(session):
+    sess, out = session
+    from limbusmap.__main__ import main
+    assert main([sess, "-o", out, "--quick", NAMES[1]]) == 0
+    q = json.load(open(os.path.join(out, "quick", "quick.json")))
+    assert q["ok"] and q["newest"] == NAMES[1] and q["status"] == "placed" and q["overlaps"] == [NAMES[0]], q
 
 
 def test_map_against_truth(session):
