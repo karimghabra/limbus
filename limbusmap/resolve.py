@@ -15,7 +15,13 @@ that may pass over one another:
     rebuild     paired arms become one vessel through the cluster on a smooth bridge; crossings are recorded as points
                 where two vessels pass, not as nodes
 
-Ported from the junction/continuity stage prototype (resolve.py), unchanged apart from package imports."""
+Most crossings reach this stage as two three-arm nodes a little apart on the wider vessel, which read node by node are
+two bifurcations joined by a short segment: that breaks both vessels and their speeds and adds branches that are not
+there. offset_crossings reads such a pair as one place, and the limits for taking two pairs at a place are set so that
+true closely spaced bifurcations stay junctions (see P and offset_crossings).
+
+Ported from the junction/continuity stage prototype (resolve.py); the crossing limits and the side and flow checks were
+added since."""
 import numpy as np, itertools
 from scipy import ndimage as ndi
 from . import graphx as GX
@@ -28,8 +34,16 @@ P = dict(
     b0=2.63, w_bend=0.54, bend0=30.0, w_lat=0.58, w_w=0.99, w_peak=1.01, w_flank=0.71, w_vz=0.6,
     w_flow=0.68, w_flow_ok=0.97, w_xc=0.0,   # motion: flow direction that contradicts / agrees (both confident); cells seen to arrive across the gap (off: no signal on twins)
     pair_min=0.0,                   # a pair is taken only above this
-    split_hi=0.5, split_lo=-1.0,    # four arms: both pairs are taken when the better is above split_hi and the other above split_lo
-    offset=True, off_len=14.0, off_k=2.5, off_max=40.0,   # two three-arm nodes joined by an edge no longer than min(max(off_len, off_k * widest radius), off_max) are read as one four-arm place
+    # crossings: a place of four arms (one node, or two three-arm nodes on one short edge) is read as two vessels passing
+    # when the better pairing of its arms is above split_hi and the other pair above split_lo (off_lo for two nodes);
+    # limits set on synthetic patients v301-v303 (train_V2), with true bifurcations kept
+    split_hi=0.5, split_lo=-2.5,
+    offset=True, off_len=20.0, off_k=5.0, off_max=50.0,   # two three-arm nodes joined by an edge no longer than min(max(off_len, off_k * widest radius), off_max) are read as one four-arm place
+    off_lo=-1.5,
+    off_k2=10.0, off_max2=90.0,     # ... or up to min(max(off_len, off_k2 * widest radius), off_max2) when both pairs are above split_hi (shallow crossings); 0: off
+    x_side=True,                    # the weaker pair (the vessel that crosses) must have one arm on each side of the other vessel
+    x_lat_gap=0.1,                  # in these two-pair hypotheses a pair's sideways offset is measured against (radius + 2 + x_lat_gap * gap)
+    x_flow_veto=True,               # no pair taken on these limits whose two arms both carry cells towards the place, or both away (both confident)
     use=("geom", "width", "depth", "motion"),   # which lifted coordinates the pairing may read
     # jumps between clusters
     jump=True, jump_reach=60.0, jump_k=6.0, jump_cone=35.0, w_gap=0.03, jump_min=0.5,
@@ -127,9 +141,9 @@ def clusters(S):
 
 
 # ------------------------------------------------------------------ pair score
-def pair_features(a, b, S, remote=False):
+def pair_features(a, b, S, remote=False, lat_gap=0.0):
     g = EV.link_geometry(a, b); rbar = 0.5 * (a["rm"] + b["rm"])
-    f = dict(g, bend=g["off_a"] + g["off_b"] if g["gap"] > 3 else g["turn"], latn=g["lateral"] / (rbar + 2.0),
+    f = dict(g, bend=g["off_a"] + g["off_b"] if g["gap"] > 3 else g["turn"], latn=g["lateral"] / (rbar + 2.0 + lat_gap * g["gap"]),
              dw=abs(np.log(max(a["fwhm"], .5) / max(b["fwhm"], .5))), dpeak=abs(np.log(max(a["peak"], 1e-3) / max(b["peak"], 1e-3))),
              dflank=abs(np.log(max(a["flank"], .25) / max(b["flank"], .25))), dvz=min(abs(a["vz"] - b["vz"]) / 4.0, 3.0), rbar=rbar)
     # flow: one vessel carries its cells in on one arm and out on the other
@@ -140,8 +154,8 @@ def pair_features(a, b, S, remote=False):
     return f
 
 
-def pair_score(a, b, S, remote=False, xc=None):
-    p = S["p"]; f = pair_features(a, b, S, remote); use = p["use"]
+def pair_score(a, b, S, remote=False, xc=None, lat_gap=0.0):
+    p = S["p"]; f = pair_features(a, b, S, remote, lat_gap); use = p["use"]
     z = p["b0"]
     if "geom" in use: z -= p["w_bend"] * (max(f["bend"], f["turn"]) / p["bend0"]) ** 2 + p["w_lat"] * min(f["latn"], 4.0)
     if "width" in use: z -= p["w_w"] * f["dw"]
@@ -196,14 +210,22 @@ def solve_cluster(c, S):
         elif tot > second: second = tot
     chosen = list(best[1]) if best else []
     # a node of four arms: when one pair runs straight on, the other two arms are more likely one vessel passing it than
-    # two branches at the same place, so the second pair is taken on weaker evidence (limits set on the twins, four_arm.py)
+    # two branches at the same place, so the second pair is taken on weaker evidence (split_hi / split_lo). The arms of
+    # a thin vessel crossing a wide one meet the wide one's edges well apart, which the lateral term would otherwise
+    # price as a step (x_lat_gap); two branches leaving on one side of a vessel are not a vessel crossing it (x_side)
     if n == 4 and len(chosen) < 2:
-        cand = None
+        cand = None; s4 = {pr: pair_score(arms[pr[0]], arms[pr[1]], S, lat_gap=p["x_lat_gap"]) for pr in sc} if p["x_lat_gap"] else sc
         for (i, j), (k, l) in (((0, 1), (2, 3)), ((0, 2), (1, 3)), ((0, 3), (1, 2))):
-            if (i, j) not in sc or (k, l) not in sc: continue
-            hi, lo = max(sc[(i, j)][0], sc[(k, l)][0]), min(sc[(i, j)][0], sc[(k, l)][0])
+            if (i, j) not in s4 or (k, l) not in s4: continue
+            hi, lo = max(s4[(i, j)][0], s4[(k, l)][0]), min(s4[(i, j)][0], s4[(k, l)][0])
+            if p["x_side"]:
+                (s1, s2), (w1, w2) = ((i, j), (k, l)) if s4[(i, j)][0] >= s4[(k, l)][0] else ((k, l), (i, j))
+                run = np.vstack([arms[s1]["path"][:arms[s1]["i1"]][::-1], arms[s2]["path"][1:arms[s2]["i1"]]])
+                if side_of(arms[w1]["p0"], run) * side_of(arms[w2]["p0"], run) > 0: continue
+            if p["x_flow_veto"] and min(s4[(i, j)][1]["flow"], s4[(k, l)][1]["flow"]) < 0: continue
             if hi >= p["split_hi"] and lo >= p["split_lo"] and (cand is None or hi + lo > cand[0]): cand = (hi + lo, [(i, j), (k, l)])
-        if cand: chosen = cand[1]
+        if cand:
+            chosen = cand[1]; sc = dict(sc); sc.update({pr: s4[pr] for pr in chosen})
     pairs = [(i, j, sc[(i, j)][0], sc[(i, j)][1]) for i, j in chosen]
     return pairs, sc, float((best[0] if best else 0.0) - (second if np.isfinite(second) else 0.0))
 
@@ -225,27 +247,49 @@ def resolve(F, od, vz, valid, ev=None, Hv=None, p=None, fp=None):
     return rebuild(S)
 
 
+def side_of(pt, path, tol=1.5):
+    """Which side of the polyline `path` the point lies on: +1 / -1, or 0 when it is within tol px of the line through
+    the nearest point (or the path is too short to have a direction)."""
+    d = np.linalg.norm(path - pt, axis=1); k = int(d.argmin()); k0, k1 = max(k - 3, 0), min(k + 3, len(path) - 1)
+    t = path[k1] - path[k0]; n = float(np.linalg.norm(t))
+    if n < 1e-6: return 0.0
+    s = float((t[0] * (pt[1] - path[k][1]) - t[1] * (pt[0] - path[k][0])) / n)
+    return 0.0 if abs(s) < tol else float(np.sign(s))
+
+
 def offset_crossings(S):
     """A crossing that the fit left as two three-arm nodes. Where a thin vessel crosses a wide one at an angle, or two
     vessels cross at a shallow angle, the medial axis has two branch points a little apart on the shared stretch, and
     the fit joins them into one node only if they are closer than 1.5 radii. Two three-arm nodes joined by one short
     edge are therefore read together as one place with four arms: the two ways of pairing an arm of one node with an
-    arm of the other are scored like the pairs of a four-arm node, by the same limits. If one passes, the two nodes
-    and the edge between them become a crossing."""
+    arm of the other are scored like the pairs of a four-arm node (split_hi for the better pair, off_lo for the other).
+    If one passes, the two nodes and the edge between them become a crossing. The shallower the crossing, the farther
+    apart its branch points (a thin vessel at 20-30 degrees over a wide one: 40-75 px), so a longer shared stretch is
+    accepted when both pairs are clear (off_k2, off_max2). Two close bifurcations on one vessel also make two three-arm
+    nodes on a short edge: their branches leave on one side of it or with flows that contradict, which x_side and
+    x_flow_veto refuse."""
     G, deg, p = S["G"], S["deg"], S["p"]; of = {c["nodes"][0]: c for c in S["clusters"] if len(c["nodes"]) == 1}
     rnode = {n: max(a["r0"] for a in c["arms"]) for n, c in of.items()}
+    hi_min, lo_min = p["split_hi"], p["off_lo"]
     cand = []
     for i, e in enumerate(G["edges"]):
         A, B = e["u"], e["v"]
         if A == B or deg[A] != 3 or deg[B] != 3 or A not in of or B not in of: continue
-        L = GX.length(e["path"])
-        if L > min(max(p["off_len"], p["off_k"] * max(rnode[A], rnode[B])), p["off_max"]): continue
+        L = GX.length(e["path"]); rr = max(rnode[A], rnode[B])
+        far = L > min(max(p["off_len"], p["off_k"] * rr), p["off_max"])
+        # a shallower crossing leaves its two branch points farther apart: up to off_max2 when both pairs are clear
+        if far and (not p["off_max2"] or L > min(max(p["off_len"], p["off_k2"] * rr), p["off_max2"])): continue
         ea = [a for a in of[A]["arms"] if a["edge"] != i]; eb = [b for b in of[B]["arms"] if b["edge"] != i]
         if len(ea) != 2 or len(eb) != 2: continue
         best = None
         for (x, y), (v, w) in (((0, 0), (1, 1)), ((0, 1), (1, 0))):
-            z1, f1 = pair_score(ea[x], eb[y], S); z2, f2 = pair_score(ea[v], eb[w], S); hi, lo = max(z1, z2), min(z1, z2)
-            if hi >= p["split_hi"] and lo >= p["split_lo"] and (best is None or hi + lo > best[0]): best = (hi + lo, [(ea[x], eb[y], z1, f1), (ea[v], eb[w], z2, f2)])
+            z1, f1 = pair_score(ea[x], eb[y], S, lat_gap=p["x_lat_gap"]); z2, f2 = pair_score(ea[v], eb[w], S, lat_gap=p["x_lat_gap"]); hi, lo = max(z1, z2), min(z1, z2)
+            if p["x_side"]:
+                # the vessel that crosses (the weaker pair) enters on one side of the shared stretch and leaves on the other
+                wa, wb = (ea[v], eb[w]) if z1 >= z2 else (ea[x], eb[y])
+                if side_of(wa["p0"], e["path"]) * side_of(wb["p0"], e["path"]) > 0: continue
+            if p["x_flow_veto"] and min(f1["flow"], f2["flow"]) < 0: continue
+            if hi >= hi_min and lo >= (max(lo_min, hi_min) if far else lo_min) and (best is None or hi + lo > best[0]): best = (hi + lo, [(ea[x], eb[y], z1, f1), (ea[v], eb[w], z2, f2)])
         if best: cand.append((best[0], i, A, B, best[1]))
     used = set(); n_new = 0
     for tot, i, A, B, prs in sorted(cand, key=lambda t: -t[0]):
