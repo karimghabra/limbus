@@ -7,6 +7,8 @@
               stabilisation with cubic resampling), two at a time                            -> patches/ (removed at the end)
     merge     the patches into one field: mean optical density, residual-variance map, residual video
                                                                                              -> field/, merge.json
+    steps     (keep_steps) the preprocessing's intermediate fields for a look: raw and stabilised frame, gating
+              timeline, mean optical density, residual variance (steps.py)                   -> steps/
     fit       consolidated network, continuity through crossings, junction / crossing / T-contact typing, 10 um cut,
               flow direction                                                                 -> fit/, fit.json
     stats     per-vessel statistics with the corrected speed estimator                       -> stats/
@@ -68,8 +70,11 @@ def _rm(p):
     elif os.path.exists(p): os.remove(p)
 
 
-def process(burst_dir, d, video=False, keep=False, upto="stats", log_fn=print):
-    """Run burst_dir (a recorder burst folder) through the steps into folder d. Returns a summary dict."""
+def process(burst_dir, d, video=False, keep=False, upto="stats", log_fn=print, keep_steps=False):
+    """Run burst_dir (a recorder burst folder) through the steps into folder d. Returns a summary dict.
+    keep_steps: every intermediate field and graph is also kept in d/steps/ (steps.py). A burst fitted earlier without
+    them is fitted again while its residual video is still there; otherwise its preprocessing steps are made from what
+    is left and the rest is reported as not kept (limbusmap --redo processes it again from its frames)."""
     name = os.path.basename(os.path.normpath(burst_dir)); name = name[len("burst_"):] if name.startswith("burst_") else name
     os.makedirs(d, exist_ok=True); log = os.path.join(d, "log.txt"); t0 = time.time(); times = {}
     todo = STEPS[:STEPS.index(upto) + 1] + (["video"] if video and upto != "video" else [])
@@ -137,13 +142,20 @@ def process(burst_dir, d, video=False, keep=False, upto="stats", log_fn=print):
             _rm(first)
         times["merge"] = round(time.time() - t, 1)
     mj = J("merge.json")
+    if keep_steps and mj.get("ok") and not os.path.exists(f"{d}/steps/pre.json"):
+        timed("steps", lambda: run("steps", [d, burst_dir], log, threads=1, cap_gb=2.0, timeout_s=900))
+    if keep_steps and "fit" in todo and os.path.exists(f"{d}/fit.json") and not os.path.exists(f"{d}/steps/fit.json") and os.path.exists(f"{d}/field/hvp.npy"):
+        for f in ("fit", "fit.json", "stats"): _rm(f"{d}/{f}")             # fitted without its steps: once more, recording them
     if "fit" in todo and not os.path.exists(f"{d}/fit.json"):
         limit = 900 + 600 * mj.get("valid_px", 0) / 1e6          # a field that fits takes about 3 min per megapixel
-        rc = timed("fit", lambda: run("fitfield", [d, name], log, threads=4, cores=_cores(0, 4), cap_gb=5.5, timeout_s=limit))
+        rc = timed("fit", lambda: run("fitfield", [d, name] + (["--keep-steps"] if keep_steps else []), log, threads=4, cores=_cores(0, 4), cap_gb=5.5, timeout_s=limit))
         if not os.path.exists(f"{d}/fit.json"):                  # stopped, or it died: that is the result
             why = {"memory": "the fit was stopped at 5.5 GB of memory",
                    "time": f"the fit was stopped after {limit / 60:.0f} min (about 3 min per megapixel is usual)"}.get(rc, f"the fit ended without a result (exit {rc})")
             json.dump(dict(name=name, ok=False, why=why), open(f"{d}/fit.json", "w"), indent=1)
+            if keep_steps:
+                from . import steps as ST
+                ST.Recorder(d).save(why)
     fj = J("fit.json"); fitted = bool(fj.get("ok") and fj.get("vessels"))
     if "stats" in todo and fitted and not os.path.exists(f"{d}/stats/vessels.csv"):
         timed("stats", lambda: run("vstats", [d, "--out", f"{d}/stats", "--name", name], log, threads=2, cap_gb=4.0, timeout_s=1800))

@@ -39,6 +39,7 @@ except ImportError:
     HAVE_TIFFFILE = False
 
 import maptab  # noqa: E402  the patient session and the Map tab (limbusmap)
+import analysistab  # noqa: E402  the Analysis tab, and the Review tab's vessel network (limbusmap)
 
 # The pylon installer sets GENICAM_GENTL64_PATH so every process loads its
 # GenTL producers, including one for CoaXPress frame grabbers. That DLL needs
@@ -2601,7 +2602,14 @@ class ReviewTab(QtWidgets.QWidget):
         self.index = 0
         self.result = None          # StabilizationResult for the view
         self.vessels = None         # OverlayView: the chosen segmenter's, of that result
-        self.segmentation = _segmentation_module()
+        # The vessels are found by limbusmap (the burst's network, steps kept
+        # for the Analysis tab). The earlier segmenters (analysis/
+        # segmentation) stay available behind one setting, off by default,
+        # and are not even imported unless it is on.
+        self.legacy = bool(app_settings().value("review/legacy_segmenters", False, type=bool))
+        self.segmentation = _segmentation_module() if self.legacy else None
+        self.network = None         # analysistab.BurstNetwork of the burst in view
+        self._network_key = None    # (out dir, colour mode, parts) of what netview shows
         self.segmenters = {}        # id -> segmentation.Segmenter
         self.proc = None            # the running analysis job, if any
         self._run = None            # (burst path, method, job, title) it is working on
@@ -2625,7 +2633,13 @@ class ReviewTab(QtWidgets.QWidget):
             "background-color: #202020; color: #aaaaaa; font-size: 15px;")
         self.view.setSizePolicy(QtWidgets.QSizePolicy.Expanding,
                                 QtWidgets.QSizePolicy.Expanding)
-        left.addWidget(self.view, stretch=1)
+        # the Vessel network view: limbusmap's stabilised mean with the
+        # network, in the Map tab's zoom/pan viewer
+        self.netview = analysistab.StepView()
+        self.view_stack = QtWidgets.QStackedWidget()
+        self.view_stack.addWidget(self.view)
+        self.view_stack.addWidget(self.netview)
+        left.addWidget(self.view_stack, stretch=1)
 
         transport = QtWidgets.QHBoxLayout()
         left.addLayout(transport)
@@ -2716,13 +2730,15 @@ class ReviewTab(QtWidgets.QWidget):
         stab.addRow("Method", self.method_combo)
         self.view_combo = QtWidgets.QComboBox()
         for label, key in (("Raw", "raw"), ("Stabilized", "stabilized"),
-                           ("Stabilized mean", "mean")):
+                           ("Stabilized mean", "mean"), ("Vessel network", "network")):
             self.view_combo.addItem(label, key)
         self.view_combo.setToolTip(
             "Stabilized: the frames the stabilization used, each warped by its "
             "correction; the frames it left out are skipped.\n"
             "Stabilized mean: the average of the frames used; magenta marks "
             "regions too few frames saw.\n"
+            "Vessel network: the vessels limbusmap found in the burst, on its own\n"
+            "stabilised mean (wheel to zoom, drag to pan).\n"
             "S switches between Raw and Stabilized.")
         self.view_combo.currentIndexChanged.connect(lambda _: self._view_changed())
         stab.addRow("View", self.view_combo)
@@ -2735,7 +2751,21 @@ class ReviewTab(QtWidgets.QWidget):
         side.addWidget(stab_box)
 
         vessel_box = QtWidgets.QGroupBox("Vessels")
-        vbox = QtWidgets.QVBoxLayout(vessel_box)
+        outer = QtWidgets.QVBoxLayout(vessel_box)
+        outer.addWidget(self._network_panel())
+        # the earlier segmenters, behind the setting below
+        self.legacy_panel = QtWidgets.QWidget()
+        vbox = QtWidgets.QVBoxLayout(self.legacy_panel)
+        vbox.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(self.legacy_panel)
+        self.legacy_check = QtWidgets.QCheckBox("Use the earlier segmenters")
+        self.legacy_check.setToolTip(
+            "The vessel finders the app used before limbusmap (analysis/segmentation:\n"
+            "the stabilization mask and vesselmap), drawn over playback of a\n"
+            "stabilization result. Off: limbusmap finds the vessels.")
+        self.legacy_check.setChecked(self.legacy)
+        self.legacy_check.toggled.connect(self._legacy_toggled)
+        outer.addWidget(self.legacy_check)
         seg_row = QtWidgets.QHBoxLayout()
         seg_row.addWidget(QtWidgets.QLabel("Segmenter"))
         self.segmenter_combo = QtWidgets.QComboBox()
@@ -2813,24 +2843,22 @@ class ReviewTab(QtWidgets.QWidget):
         side.addWidget(self.job_log)
 
         # keys, while the Review tab has focus
-        for key, slot in (("V", self.vessel_show.toggle),
+        for key, slot in (("V", self._v_key),
                           ("S", self._toggle_stabilized)):
             sc = QtWidgets.QShortcut(QtGui.QKeySequence(key), self)
             sc.setContext(QtCore.Qt.WidgetWithChildrenShortcut)
             sc.activated.connect(slot)
 
         if not self.analysis:
-            for w in (self.method_combo, self.view_combo, self.stab_btn):
+            for w in (self.method_combo, self.stab_btn):
                 w.setEnabled(False)
-            vessel_box.setEnabled(False)
+            for n in range(3):          # Raw and Vessel network still work
+                self.view_combo.model().item(n).setEnabled(n == 0)
+            self.legacy_panel.setEnabled(False)
             self.stab_status.setText(
                 "Unavailable: the analysis/stabilize folder wasn't found "
                 "beside the app.")
-        elif not self.segmentation:
-            vessel_box.setEnabled(False)
-            self.vessel_status.setText(
-                "Unavailable: the analysis/segmentation folder wasn't found "
-                "beside the app.")
+        self._legacy_shown()
 
         info_box = QtWidgets.QGroupBox("Capture")
         self.info_form = QtWidgets.QFormLayout(info_box)
@@ -2936,7 +2964,7 @@ class ReviewTab(QtWidgets.QWidget):
     def _toggle_play(self):
         if self.timer.isActive():
             self._stop()
-        elif self.source is not None and self.view_combo.currentData() != "mean":
+        elif self.source is not None and self.view_combo.currentData() not in ("mean", "network"):
             self.play_btn.setText("⏸")
             self.timer.start(max(4, int(1000.0 / self.play_fps.value())))
 
@@ -3011,6 +3039,10 @@ class ReviewTab(QtWidgets.QWidget):
         if self.source is None:
             return
         view = self.view_combo.currentData()
+        if view == "network":
+            self._render_network()
+            return
+        self.view_stack.setCurrentWidget(self.view)
         if view != "raw" and not (self.result and self.result.ok):
             self.view.setPixmap(QtGui.QPixmap())
             self.view.setText(
@@ -3165,6 +3197,7 @@ class ReviewTab(QtWidgets.QWidget):
                     self.job_log.setVisible(True)
                     self.job_log.appendPlainText(f"could not read result: {exc}")
         self._load_overlay()
+        self._load_network()
         self._update_stab_status()
         self._render()
 
@@ -3204,7 +3237,7 @@ class ReviewTab(QtWidgets.QWidget):
     def _load_overlay(self):
         """The chosen segmenter's overlay of the result in view, if it has one."""
         self.vessels = None
-        seg = self._segmenter()
+        seg = self._segmenter() if self.segmentation else None
         if seg is not None and self.result is not None and self.result.ok:
             folder = self.segmentation.result_dir(self.result.folder, seg.id)
             if os.path.exists(os.path.join(folder, "overlay.json")):
@@ -3246,6 +3279,280 @@ class ReviewTab(QtWidgets.QWidget):
         self.legend.setColumnStretch(3, 1)
         has_masks = bool(self.vessels is not None and self.vessels.mask_layers)
         self.vessel_parts["masks"].setEnabled(has_masks and self.vessel_show.isChecked())
+
+    # ---- vessels: limbusmap ---------------------------------------------------
+    def _network_panel(self):
+        """The burst's vessel network found by limbusmap: run, status, how
+        it is drawn on the Vessel network view, and its steps."""
+        w = QtWidgets.QWidget()
+        self.net_panel = w
+        lay = QtWidgets.QVBoxLayout(w)
+        lay.setContentsMargins(0, 0, 0, 0)
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("Colour"))
+        self.net_mode = QtWidgets.QComboBox()
+        self.net_mode.addItem("by red-cell speed", "speed")
+        self.net_mode.addItem("by diameter class", "diameter")
+        self.net_mode.setToolTip("Speed: the corrected estimator of the burst's statistics; grey where\n"
+                                 "no speed is reportable. Diameter class: 30 µm and up, 20-30 µm\n"
+                                 "(fitted width), under 20 µm (from contrast). Line width: diameter class.")
+        self.net_mode.currentIndexChanged.connect(lambda _: self._net_changed())
+        row.addWidget(self.net_mode, stretch=1)
+        lay.addLayout(row)
+        grid = QtWidgets.QGridLayout()
+        grid.setContentsMargins(18, 0, 0, 0)
+        self.net_parts = {}
+        for n, (key, label, tip) in enumerate((
+                ("lines", "Vessels  (V)", "Each vessel's centreline: one colour along a vessel, through crossings."),
+                ("nodes", "Meeting points", "Junctions (white dots), T-contacts (white rings: a vessel ends on\n"
+                                            "another), crossings (yellow rings: vessels pass over one another)."),
+                ("arrows", "Flow arrows", "The direction of flow, where the speed is reportable."))):
+            box = QtWidgets.QCheckBox(label)
+            box.setChecked(True)
+            box.setToolTip(tip)
+            box.toggled.connect(lambda _: self._net_changed())
+            grid.addWidget(box, n, 0)
+            self.net_parts[key] = box
+        lay.addLayout(grid)
+        self.net_legend = QtWidgets.QGridLayout()
+        self.net_legend.setContentsMargins(18, 0, 0, 0)
+        self.net_legend.setHorizontalSpacing(4)
+        lay.addLayout(self.net_legend)
+        buttons = QtWidgets.QHBoxLayout()
+        self.net_btn = QtWidgets.QPushButton("Find vessels")
+        self.net_btn.setToolTip(
+            "Run limbusmap on this burst in a separate process: the in-focus span is\n"
+            "stabilised, the vessel network fitted, vessels carried through crossings,\n"
+            "and each one's diameter, speed and flow direction measured. Every step is\n"
+            "kept for the Analysis tab. It runs at the lowest priority and pauses\n"
+            "while the camera captures (about 3 min per second of in-focus burst).")
+        self.net_btn.clicked.connect(self._net_clicked)
+        buttons.addWidget(self.net_btn, stretch=1)
+        self.net_steps_btn = QtWidgets.QPushButton("Steps…")
+        self.net_steps_btn.setToolTip("Every field the processing computed for this burst, step by step\n(the Analysis tab)")
+        self.net_steps_btn.clicked.connect(self._show_steps)
+        buttons.addWidget(self.net_steps_btn)
+        self.net_folder_btn = QtWidgets.QPushButton("Folder")
+        self.net_folder_btn.setToolTip("limbusmap's folder for this burst: the network, the statistics, the steps")
+        self.net_folder_btn.clicked.connect(self._open_net_folder)
+        buttons.addWidget(self.net_folder_btn)
+        lay.addLayout(buttons)
+        self.net_status = QtWidgets.QLabel("")
+        self.net_status.setWordWrap(True)
+        lay.addWidget(self.net_status)
+        self._net_job = None        # (folder, burst name) this tab asked limbusmap for
+        return w
+
+    def attach_map(self, map_tab):
+        """limbusmap runs through the Map tab's queue: one analysis at a time"""
+        map_tab.bursts_line.connect(self._bursts_line)
+        map_tab.bursts_done.connect(self._bursts_done)
+        map_tab.env_ready.connect(self._update_net_status)
+        self._update_net_status()
+
+    def _map_tab(self):
+        return getattr(self.main, "map_tab", None)
+
+    def _net_target(self):
+        """(folder, name, limbusmap's output folder) of the burst in view, or None"""
+        burst = self._burst_path()
+        if not burst:
+            return None
+        burst = os.path.abspath(burst)
+        return os.path.dirname(burst), maptab.short(burst), analysistab.burst_out(burst)
+
+    def _load_network(self):
+        self.network = None
+        t = self._net_target()
+        if t and os.path.isfile(os.path.join(t[2], "fit", "network.json")):
+            try:
+                self.network = analysistab.BurstNetwork(t[2])
+            except Exception as exc:
+                self.job_log.setVisible(True)
+                self.job_log.appendPlainText(f"could not read the vessel network: {exc}")
+        self._network_key = None
+        self._rebuild_net_legend()
+        self._update_net_status()
+
+    def _net_changed(self):
+        self._rebuild_net_legend()
+        if self.view_combo.currentData() == "network":
+            self._render_network()
+
+    def _rebuild_net_legend(self):
+        while self.net_legend.count():
+            old = self.net_legend.takeAt(0).widget()
+            if old is not None:
+                old.hide()
+                old.setParent(None)
+                old.deleteLater()
+        if self.network is None:
+            return
+        mode = self.net_mode.currentData()
+        entries = [(c, "line", t) for c, _w, t in self.network.legend(mode)]
+        entries += [(col, shape, label) for _k, (shape, col, _s, label) in analysistab.NODE_STYLE.items()]
+        for n, (col, kind, text) in enumerate(entries):
+            sw = QtWidgets.QLabel()
+            sw.setPixmap(analysistab.swatch(col, kind))
+            name = QtWidgets.QLabel(text)
+            name.setStyleSheet("font-size: 10px;")
+            self.net_legend.addWidget(sw, n, 0)
+            self.net_legend.addWidget(name, n, 1)
+        self.net_legend.setColumnStretch(1, 1)
+
+    def _render_network(self):
+        self.view_stack.setCurrentWidget(self.netview)
+        self.counter.setText("network")
+        t = self._net_target()
+        if self.network is None:
+            if self._network_key != "empty":
+                self.netview.message(
+                    "No vessel network for this capture yet.\n\nPress Find vessels (Vessels, on the right):\n"
+                    "limbusmap finds the vessels in the burst." if t else
+                    "The vessel network is found in TIFF bursts.")
+                self._network_key = "empty"
+            self._fill(self.frame_form, [])
+            return
+        mode = self.net_mode.currentData()
+        parts = {k: b.isChecked() for k, b in self.net_parts.items()}
+        key = (self.network.dir, mode, tuple(sorted(parts.items())))
+        if key != self._network_key:
+            same = isinstance(self._network_key, tuple) and self._network_key[0] == self.network.dir
+            state = self.netview.state() if same else None
+            self.netview.clear()
+            bg = analysistab.background_pixmap(self.network.dir)
+            if not bg.isNull():
+                self.netview.add_layer("base", bg, z=0)
+            analysistab.add_vectors(self.netview.scene(), self.network.layer(mode, **parts), z=5)
+            self.netview.lock_extent()
+            if state is not None:
+                self.netview.set_state(state)
+            else:
+                self.netview._fitted = False
+                self.netview.fit()
+            self._network_key = key
+        self._fill(self.frame_form, [("Showing", "limbusmap's stabilised mean")] + self.network.summary())
+
+    def _net_clicked(self):
+        mt = self._map_tab()
+        t = self._net_target()
+        if mt is None or t is None:
+            return
+        folder, name, out = t
+        if mt.bursts_state(folder, name):
+            mt.cancel_bursts(folder, name)
+            return
+        redo = os.path.isfile(os.path.join(out, "fit.json"))      # a finished run: from its frames again
+        if redo and not analysistab.confirm_redo(self, name):
+            return
+        self._net_job = (folder, name)
+        self.job_log.clear()
+        self.job_log.setVisible(True)
+        self.job_log.appendPlainText(f"finding vessels in {name} with limbusmap (every step kept)…")
+        mt.request_bursts(folder, [name], redo=redo)
+        self._update_net_status()
+
+    def _bursts_line(self, ln):
+        if self._net_job is not None:
+            self.job_log.appendPlainText(ln)
+
+    def _bursts_done(self, folder, names, code):
+        mine = self._net_job is not None and os.path.normcase(self._net_job[0]) == os.path.normcase(folder) \
+            and self._net_job[1] in names
+        if mine:
+            self.job_log.appendPlainText("finished" if code == 0 else "cancelled" if code == -1
+                                         else f"exited with code {code}")
+            self._net_job = None
+        t = self._net_target()
+        if t and os.path.normcase(t[0]) == os.path.normcase(folder) and t[1] in names:
+            self._load_network()
+            if mine and code == 0 and self.network is not None and not self.legacy:
+                self.view_combo.setCurrentIndex(self.view_combo.findData("network"))
+            self._render()
+        self._update_net_status()
+
+    def _update_net_status(self):
+        if not hasattr(self, "net_btn"):
+            return
+        mt = self._map_tab()
+        t = self._net_target()
+        state = mt.bursts_state(t[0], t[1]) if (mt is not None and t) else None
+        self.net_folder_btn.setEnabled(bool(t and os.path.isdir(t[2])))
+        self.net_steps_btn.setEnabled(bool(t))
+        if state:
+            self.net_btn.setText("Cancel")
+            self.net_btn.setEnabled(True)
+            self.net_status.setText("Finding vessels… progress below." if state == "running" else
+                                    "Waiting: another analysis is running (Map tab); this one starts after it.")
+            return
+        self.net_btn.setText("Re-run" if self.network is not None else "Find vessels")
+        env = getattr(mt, "env", "missing") if mt is not None else "missing"
+        ok_name = bool(t) and os.path.basename(self._burst_path().rstrip("\\/")).startswith("burst_")
+        self.net_btn.setEnabled(bool(t) and ok_name and env is None)
+        if not t:
+            text = "Vessels are found in TIFF bursts."
+        elif not ok_name:
+            text = "limbusmap works on the recorder's burst_ folders."
+        elif env == "checking":
+            text = "Checking the vessel map's packages…"
+        elif env is not None:
+            what, fix = env if isinstance(env, tuple) else (str(env), "")
+            text = f"limbusmap cannot run here: {what} Fix: {fix}"
+        elif self.network is not None:
+            n = self.network
+            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(
+                os.path.getmtime(os.path.join(n.dir, "fit", "network.json"))))
+            text = (f"{len(n.vessels)} vessels, {len(n.speeds)} with a speed. Found {when}; "
+                    "shown on the Vessel network view.")
+        else:
+            fit = maptab.read_json(os.path.join(t[2], "fit.json"), {})
+            text = (f"limbusmap found no network: {fit.get('why')}" if fit and not fit.get("ok") else
+                    "Not found yet. Find vessels runs limbusmap on this burst.")
+        self.net_status.setText(text)
+
+    def _open_net_folder(self):
+        t = self._net_target()
+        if t and os.path.isdir(t[2]):
+            open_in_file_manager(t[2])
+
+    def _show_steps(self):
+        t = self._net_target()
+        tab = getattr(self.main, "analysis_tab", None)
+        if t and tab is not None:
+            self.main.tabs.setCurrentWidget(tab)
+            tab.show_burst(self._burst_path())
+
+    def _v_key(self):
+        """V: the vessels on or off"""
+        if self.legacy:
+            self.vessel_show.toggle()
+        else:
+            self.net_parts["lines"].toggle()
+
+    def _legacy_toggled(self, on):
+        self.legacy = bool(on)
+        app_settings().setValue("review/legacy_segmenters", self.legacy)
+        if self.legacy:
+            self.segmentation = _segmentation_module()
+            self._fill_segmenters()
+        else:
+            self.segmentation = None
+            self.segmenters = {}
+            self.vessels = None
+            self._rebuild_legend()
+        self._legacy_shown()
+        self._load_result()
+
+    def _legacy_shown(self):
+        self.legacy_panel.setVisible(self.legacy)
+        self.net_panel.setVisible(not self.legacy)
+        if self.legacy and not self.segmentation:
+            self.legacy_panel.setEnabled(False)
+            self.vessel_status.setText(
+                "Unavailable: the analysis/segmentation folder wasn't found "
+                "beside the app.")
+        elif self.legacy and self.analysis:
+            self.legacy_panel.setEnabled(True)
 
     def _running(self, job):
         """Whether `job` is running, and whether on the burst and method in view."""
@@ -3369,7 +3676,7 @@ class ReviewTab(QtWidgets.QWidget):
         self.view_combo.setCurrentIndex(self.view_combo.findData(target))
 
     def _view_changed(self):
-        if self.view_combo.currentData() == "mean":
+        if self.view_combo.currentData() in ("mean", "network"):
             self._stop()
         self._render()
 
@@ -3702,6 +4009,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tabs.addTab(self.review, "Review")
         self.map_tab = maptab.MapTab(self, installed=INSTALLED, child_flags=CHILD_PY_FLAGS)
         self.tabs.addTab(self.map_tab, "Map")
+        self.review.attach_map(self.map_tab)
+        self.analysis_tab = analysistab.AnalysisTab(self)
+        self.tabs.addTab(self.analysis_tab, "Analysis")
         # keep group-box titles clear of their content with large fonts
         self.setStyleSheet(
             "QGroupBox { font-weight: bold; margin-top: 1.2em; }"

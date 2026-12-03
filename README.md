@@ -172,7 +172,7 @@ The **Map** tab works on the current session, or on any folder of bursts
 burst's annotated playback* on the first build to get the playbacks), with
 its log, progress and **Cancel**; a cancelled build continues where it
 stopped next time. A quick map after a burst does not wait for a running
-build: the build is paused for it and then continues. The output goes
+build or Find vessels: it is paused for it and then continues. The output goes
 to `SESSION/limbusmap/`, and **map.html**, **Dashboard** and **Output folder** open it outside the app. The viewer
 shows the map at full resolution: wheel to zoom, drag to pan, double-click to
 fit, with the network and the coverage as layers. Click a vessel (or pick it
@@ -243,32 +243,58 @@ recordings folder — raw bursts are never written to. See
 [`analysis/stabilize/METHODS.md`](analysis/stabilize/METHODS.md) for how
 every step works and how it was validated.
 
-### Vessel overlay
+### Vessels (limbusmap)
 
-The **Vessels** panel finds the vessels on a stabilized burst and draws them
-over playback: centrelines, widths (the lumen walls), vessel numbers,
-junctions by kind and any mask layers, each switched on and off separately,
-with a legend of what the overlay holds.
+The **Vessels** panel finds the vessel network of the selected TIFF burst
+with limbusmap, the same per-burst processing as the session map (see
+[Vessel map of a patient](#vessel-map-of-a-patient-limbusmap)): the in-focus
+span is stabilised, the vessels are fitted, carried through crossings and
+cut below 10 µm by contrast, and each vessel's diameter, red-cell speed and
+flow direction are measured.
 
-- **Segmenter** — which segmentation finds them. Each is one file in
-  `analysis/segmentation/plugins`, so the segmentation can be changed or
-  replaced without touching the app;
-  [`analysis/segmentation/README.md`](analysis/segmentation/README.md)
-  explains how to write one. Two come with it: *Stabilization mask (quick)*,
-  the stabilization's own vessel mask thinned to centrelines (seconds; a
-  quick look), and *vesselmap (spline network)*, every vessel fitted as a
-  spline (about an hour for a full frame). Each keeps its own result, so
-  switching compares them; **⟳ Refresh** picks up a new or edited one.
-- **Find vessels** runs it on the stabilized mean of the result in view, in
-  a separate process (one analysis job at a time); **Cancel** stops it and
-  keeps the previous overlay.
-- The overlay is drawn on the **Stabilized** and **Stabilized mean** views,
-  and on **Raw** frames it follows the eye: each point is carried through
-  that frame's stabilization. Mask layers show on the stabilized views only.
-- **V** shows or hides the overlay; **S** switches between Raw and
-  Stabilized.
-- The status line warns when an overlay was made on an earlier
-  stabilization, or by an earlier version of the segmenter.
+- **Find vessels** runs it in a separate process through the Map tab's
+  queue (one analysis at a time), at the lowest priority and paused while
+  the camera captures; **Cancel** stops it, **Re-run** starts again from the
+  frames after asking (a burst that had an annotated playback gets a new
+  one). It needs the analysis environment of the Map tab
+  (`requirements-limbusmap.txt`) and works on the recorder's `burst_`
+  folders. Results go to `limbusmap/bursts/<burst>/` beside the burst.
+- The **Vessel network** view shows the network on limbusmap's stabilised
+  mean, zoomable (wheel, drag, double-click to fit): vessels coloured by
+  red-cell speed or by diameter class (line width is the diameter class),
+  junctions, T-contacts and crossings, and flow arrows where the speed is
+  reportable. Each part switches on and off; **V** toggles the vessels.
+- **Steps…** opens the burst in the Analysis tab.
+
+The earlier segmenters (`analysis/segmentation` and its plugins, including
+the older `vesselmap`) are still there, off by default: **Use the earlier
+segmenters** under the panel (setting `review/legacy_segmenters`) brings
+back their overlay on the stabilization views, as before.
+
+## Analysis tab
+
+The **Analysis** tab shows every field limbusmap computes for a burst, one
+step after another: the raw and stabilised frames, the gating and fixations
+timeline, the mean optical density, the residual-variance (moving red cells)
+map, each evidence map (line strength on the mean and on the motion map,
+the two combined, the motion gate, bright gaps), the footprint (solid part,
+line part, after the gap cut and hole filling), the skeleton, the traced
+graph, and the graph after spur pruning, free-end extension, junction
+merging and pricing (removed edges shown), the geometry (centrelines and
+radii), the continuity at nodes (pairs, junctions, crossings, T-contacts),
+the network after the thin cut (dropped pieces shown) and the speed and
+direction of each vessel.
+
+- Pick a burst (or a session's map) under **Recording**; page with
+  **Previous**/**Next**, the step list, or PgUp/PgDn. Each step has a
+  one-line explanation, its key parameters and its numbers.
+- The view keeps its zoom and position from step to step, so one place can
+  be followed through the processing. Each layer of a step switches on and off;
+  **Final network** draws the finished network over any step.
+- The steps are kept when limbusmap runs with `--keep-steps` (Find vessels
+  always does; the Map tab's full build does when **keep every step for the
+  Analysis tab** is ticked; it is off by default). A burst processed without them shows
+  **Process with steps**, which runs it again with them.
 
 ## Analysis on another computer
 
@@ -352,8 +378,9 @@ is printed by `python -m limbusmap --protocol`. Details:
 |---|---|
 | `camera_recorder.py`, `run.bat`, `run.sh` | the recorder app and its launchers |
 | `maptab.py` | the recorder's patient sessions and Map tab (runs and shows limbusmap) |
+| `analysistab.py` | the recorder's Analysis tab (every step of a burst's processing) and the vessel network drawn on the Review tab |
 | `analysis/stabilize/` | offline stabilization package, with `METHODS.md` |
-| `analysis/segmentation/` | the vessel overlay's segmenters (`plugins/`), their runner and the overlay format |
+| `analysis/segmentation/` | the earlier vessel overlay's segmenters (`plugins/`), their runner and the overlay format (off by default) |
 | `analysis/limbusflow/` | red-cell velocimetry used by vesselmap's flow step |
 | `limbusmap/` | one vessel map from a session's bursts (`python -m limbusmap`), with its own README and recording protocol |
 | `vesselmap/` | the spline-network vessel map (`python -m vesselmap`), with its own README |
@@ -362,7 +389,7 @@ is printed by `python -m limbusmap --protocol`. Details:
 | `analysis/tests/` | synthetic ground-truth and smoke tests |
 | `notebooks/` | the analysis notebooks, with their own README (`notebooks/README.md`) |
 | `benchmarks/` | camera, encoder and disk benchmarks, and GUI tests of the app |
-| `tests/` | tests of the recorder that need no camera: the focus overlay's sharpness measure, that recording with it on is bit-exact, and the patient session and Map tab (`python -m pytest tests`) |
+| `tests/` | tests of the recorder that need no camera: the focus overlay's sharpness measure, that recording with it on is bit-exact, the patient session and Map tab, and the Analysis tab and Review vessels (`python -m pytest tests`) |
 | `tools/` | building and fetching the reference-data release |
 | `installer/`, `assets/` | the Windows installer (`installer/README.md`) and the app icon |
 | `e2e/` | end-to-end tests of the installed app (`app_scenarios.py`, also the Self-Test) and of the installer (`run_e2e.py`) |

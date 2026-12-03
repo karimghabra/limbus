@@ -16,7 +16,11 @@ priced: a hole or a tip stays only when the evidence pays for it.
     geometry   each edge: smoothed chain moved onto the symmetry axis of its cross-section; radius from a blurred
                cylinder fit of the cross-section with the blur measured on the wide vessels of the same image
 
-Ported from the consolidated vessel-network fit prototype (consol.py), unchanged apart from package imports."""
+Every stage can hand what it made to a recorder (fit(..., rec=callable): rec(stage, **arrays)), which is how
+`--keep-steps` saves the intermediate fields and graphs (steps.py); without one nothing changes.
+
+Ported from the consolidated vessel-network fit prototype (consol.py), unchanged apart from package imports and the
+recorder hook."""
 import numpy as np, cv2
 from scipy import ndimage as ndi
 from skimage.morphology import skeletonize, remove_small_objects
@@ -171,7 +175,7 @@ def gap_map(odl, valid, p=P):
 
 
 # ------------------------------------------------------------------ footprint
-def footprint(ev, vz, valid, p=P, log=None):
+def footprint(ev, vz, valid, p=P, log=None, rec=None):
     """Solid part: the mean OD above a floor and above a share of the largest OD nearby, which puts the boundary on
     the vessel wall whatever the vessel's darkness. Line part: ridge lines of the combined line strength, one pixel
     wide; a ridge line that runs along the wall of a solid vessel is that wall (residual variance peaks on the walls
@@ -203,7 +207,9 @@ def footprint(ev, vz, valid, p=P, log=None):
     lsk = remove_small_objects(lsk, max_size=3, connectivity=2)
     fp = (solid | ndi.binary_dilation(lsk, structure=np.ones((3, 3), bool))) & valid & ~(ev["gap"] & ~solid & (ds > 1.5))
     fp = remove_small_objects(fp, max_size=p["min_px"])
+    fp0 = fp
     fp, nfill, nkeep = fill_holes(fp, ev, valid, p)
+    if rec is not None: rec("footprint", blob=blob, solid=solid, line=line, lines=lsk, cut=fp0, footprint=fp, holes_filled=nfill, holes_kept=nkeep)
     if log is not None: log.update(holes_filled=nfill, holes_kept=nkeep, footprint_frac=float(fp[valid].mean()), solid_frac=float(solid[valid].mean()))
     return fp
 
@@ -269,9 +275,10 @@ def sample(img, path, order=1):
     return ndi.map_coordinates(img, [path[:, 1], path[:, 0]], order=order, mode="nearest")
 
 
-def prune_spurs(nodes, edges, D, fd, p=P):
+def prune_spurs(nodes, edges, D, fd, p=P, gone=None):
     """Remove terminal branches that are no longer than the footprint is wide at their root (skeleton spurs), again and
-    again until none is left. Branches ending at the field boundary are kept."""
+    again until none is left. Branches ending at the field boundary are kept. gone: a list that gets the path of every
+    spur removed."""
     removed = 0
     while True:
         deg = SG.degrees(nodes, edges); drop = None
@@ -288,17 +295,21 @@ def prune_spurs(nodes, edges, D, fd, p=P):
         if not cand: break
         # shortest first, one per pass around each root so that a real fork is not eaten from both sides
         cand.sort(); drop = cand[0][1]
+        if gone is not None: gone.append(np.array(edges[drop]["path"], float))
         edges = [e for k, e in enumerate(edges) if k != drop]; removed += 1
         nodes, edges = SG.merge_deg2(nodes, edges)
     return nodes, edges, removed
 
 
-def graph_of(fp, valid, p=P):
+def graph_of(fp, valid, p=P, rec=None):
     sk = skeletonize(fp)
     nodes, edges = SG.trace(sk)
+    if rec is not None: rec("skeleton", skeleton=sk, nodes=nodes, edges=edges)
     D = ndi.distance_transform_edt(fp)
     fd = field_distance(valid)
-    nodes, edges, nsp = prune_spurs(nodes, edges, D, fd, p)
+    gone = [] if rec is not None else None
+    nodes, edges, nsp = prune_spurs(nodes, edges, D, fd, p, gone)
+    if rec is not None: rec("pruned", nodes=nodes, edges=edges, removed=gone)
     return nodes, edges, D, fd, nsp
 
 
@@ -641,32 +652,40 @@ def fit_geometry(nodes, edges, od, D, fp, valid, p=P, log=None):
 
 
 # ------------------------------------------------------------------ the whole fit
-def fit(od, vz, valid, p=None, debug=False):
+def fit(od, vz, valid, p=None, debug=False, rec=None):
+    """rec: None, or a callable rec(stage, **data) handed what each stage made (evidence, footprint, skeleton, pruned,
+    extended, merged, priced, geometry), for a record of the steps"""
     p = dict(P, **(p or {}))
     log = {}
     valid = np.asarray(valid, bool)
+    kw = {} if rec is None else dict(rec=rec)
     ev = evidence(od, vz, valid, p)
     log["motion_z99"] = ev["motion_z99"]
-    fp = footprint(ev, vz, valid, p, log)
-    nodes, edges, D, fd, nsp = graph_of(fp, valid, p)
+    if rec is not None: rec("evidence", ev=ev, valid=valid, p=p)
+    fp = footprint(ev, vz, valid, p, log, **kw)
+    nodes, edges, D, fd, nsp = graph_of(fp, valid, p, **kw)
     log["spurs_1"] = nsp; log["free_ends_before"] = int(sum(SG.degrees(nodes, edges) == 1))
     add, nb = extend_free_ends(nodes, edges, fp, ev, valid, D, fd, p)
     log["bridges"] = nb
     if nb:
         fp2 = fp | ndi.binary_dilation(add, iterations=1) & valid
         fp2, _, _ = fill_holes(fp2, ev, valid, p)
-        nodes, edges, D2, fd, nsp2 = graph_of(fp2, valid, p)
+        nodes, edges, D2, fd, nsp2 = graph_of(fp2, valid, p, **kw)
         log["spurs_2"] = nsp2
     else:
         fp2 = fp
+    if rec is not None: rec("extended", bridges=add, footprint=fp2, nodes=nodes, edges=edges, count=nb)
     log["edges_before_pricing"] = len(edges)
     Dg = ndi.distance_transform_edt(fp2)
     nodes, edges, nm = merge_junctions(nodes, edges, Dg, p)
+    if rec is not None: rec("merged", nodes=nodes, edges=edges, count=nm)
     nodes, edges, removed = consolidate(nodes, edges, ev, Dg, fd, p, log)
     nodes, edges, nm2 = merge_junctions(nodes, edges, Dg, p); log["junctions_merged"] = nm + nm2
     nodes, edges = SG.merge_deg2(nodes, edges)
+    if rec is not None: rec("priced", nodes=nodes, edges=edges, removed=removed, merged_after=nm2, log=dict(log))
     D = Dg
     ge = fit_geometry(nodes, edges, np.asarray(od, np.float32), D, fp2, valid, p, log)
+    if rec is not None: rec("geometry", edges=ge, nodes=nodes, blur=log.get("blur_sharp"), blur_edges=log.get("blur_edges"))
     F = to_export(nodes, ge, vz, ev, fd, p)
     F["log"] = log
     if debug: F["debug"] = dict(ev=ev, fp=fp, fp2=fp2, D=D, removed=removed)

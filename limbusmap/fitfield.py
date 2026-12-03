@@ -4,8 +4,10 @@ once) -> junctions / crossings / continuous vessels -> 10 um cut -> speed and fl
 Direction is reportable for a vessel when the lag search's direction confidence is above 0.05 (the previous
 pipeline's rule), the speed is between 0.3 and 9.5 px/frame (9.5: the lag search's limit, as limbus_fit) and the vessel
 is at least 14 px long.
-Writes DIR/fit/: base.pkl, resolved.pkl, dropped.pkl, vessels.pkl (paths, diameter, speed), and DIR/fit.json.
-Usage: fit_field.py DIR NAME [cutoff_um]
+Writes DIR/fit/: base.pkl, resolved.pkl, dropped.pkl, vessels.pkl (paths, diameter, speed), network.json (the same
+network for viewers, steps.py), and DIR/fit.json. With --keep-steps every stage of the fit is also kept in DIR/steps/
+(steps.py); the fit is then made again even where base.pkl exists, since base.pkl holds only its result.
+Usage: fit_field.py DIR NAME [cutoff_um] [--keep-steps]
 
 Ported from the whole-field playback prototype (fit_field.py), with its two repairs of the consolidated fit (the ring that never ends in merge_deg2, one full-field mask per piece); memory caps through sysutil.py."""
 import sys, os, json, pickle, time, traceback, warnings, numpy as np
@@ -71,9 +73,9 @@ BUSY = {}
 _graph_of = consol.graph_of
 
 
-def graph_of(fp, valid, p):
+def graph_of(fp, valid, p, **kw):
     """consol.graph_of, noting how busy the skeleton is (pieces per megapixel of field) the first time it is built"""
-    out = _graph_of(fp, valid, p)
+    out = _graph_of(fp, valid, p, **kw)
     if not BUSY: BUSY.update(pieces=len(out[1]), per_megapixel=len(out[1]) / max(float(np.asarray(valid).sum()) / 1e6, 0.05))
     return out
 
@@ -82,14 +84,19 @@ consol.graph_of = graph_of
 
 
 def main():
-    d, name = sys.argv[1:3]; cutoff = float(sys.argv[3]) if len(sys.argv) > 3 else 10.0; os.makedirs(d + "/fit", exist_ok=True); t0 = time.time()
+    args = [a for a in sys.argv[1:] if a != "--keep-steps"]; keep_steps = "--keep-steps" in sys.argv
+    d, name = args[:2]; cutoff = float(args[2]) if len(args) > 2 else 10.0; os.makedirs(d + "/fit", exist_ok=True); t0 = time.time()
+    rec = None
+    if keep_steps:
+        from . import steps as ST
+        rec = ST.Recorder(d)
     plan = json.load(open(d + "/plan.json")); mj = json.load(open(d + "/merge.json")); out = dict(name=name, ok=False, cutoff_um=cutoff, fps=plan["fps"])
     try:
         if not mj.get("ok"): raise RuntimeError(mj.get("why", "the merged field is empty"))
         m = np.load(d + "/field/maps.npz"); od, vz, valid = m["mean_od"], m["residual_var_z"], m["valid"].astype(bool)
         bp = d + "/fit/base.pkl"
-        if os.path.exists(bp): F = pickle.load(open(bp, "rb"))
-        else: cap(CAP_GB * 1e9); F = consol.fit(od, vz, valid); pickle.dump(F, open(bp, "wb"))
+        if os.path.exists(bp) and rec is None: F = pickle.load(open(bp, "rb"))
+        else: cap(CAP_GB * 1e9); F = consol.fit(od, vz, valid, rec=rec); pickle.dump(F, open(bp, "wb"))
         out["t_fit_s"] = time.time() - t0; t1 = time.time()
         if not F["export"]: raise RuntimeError("the fit found no vessel")
         cap(CAP_GB * 1e9 + os.path.getsize(d + "/field/hvp.npy"))                   # the residual video is mapped, not loaded
@@ -102,7 +109,7 @@ def main():
                 except (ValueError, OSError, AttributeError): return
                 madvise_dontneed(hvm)
         threading.Thread(target=letgo, daemon=True).start()
-        R, S, info = thin.cut(F, od, vz, valid, cutoff, Hv=Hv); out["t_stage_s"] = time.time() - t1; t2 = time.time()
+        R, S, info = thin.cut(F, od, vz, valid, cutoff, Hv=Hv, rec=rec); out["t_stage_s"] = time.time() - t1; t2 = time.time()
         madvise_dontneed(hvm)                                                       # MADV_DONTNEED: the pages read so far go back to the file cache
         pickle.dump(R, open(d + "/fit/resolved.pkl", "wb")); pickle.dump(info["dropped"], open(d + "/fit/dropped.pkl", "wb"))
         V = VS.vessel_paths(R) if R["export"] else []; M = EV.Motion(Hv); fps = plan["fps"]
@@ -111,6 +118,9 @@ def main():
             v["reportable"] = bool(np.isfinite(v["v"]) and v["conf"] > CONF and VMIN <= abs(v["v"]) <= VMAX)
             v["d_um"] = float(R.get("vessel_d_um", {}).get(v["id"], np.nan)); v["d_from"] = R.get("vessel_d_from", {}).get(v["id"], "")
         pickle.dump(V, open(d + "/fit/vessels.pkl", "wb")); out["t_speed_s"] = time.time() - t2
+        from . import steps as ST
+        ST.write_network(d, R, V, fps, valid.shape)
+        if rec is not None: rec.speed(V, fps, {"direction confidence above": CONF, "speed range (px/frame)": [VMIN, VMAX], "shortest vessel (px)": 14})
         deg = np.zeros(len(F["nodes"]), int)
         for e in F["export"]: deg[e["u"]] += 1; deg[e["vv"]] += 1
         L = np.array([len(v["path"]) for v in V], float); rep = np.array([v["reportable"] for v in V], bool)
@@ -128,6 +138,9 @@ def main():
         out["why"] = f"the fit ran into its memory cap ({CAP_GB:.0f} GB)"; out["trace"] = traceback.format_exc()[-1500:]
     except Exception as e:
         out["why"] = f"{type(e).__name__}: {e}"; out["trace"] = traceback.format_exc()[-2500:]
+    if rec is not None:
+        try: rec.save(None if out["ok"] else out.get("why")); out["steps"] = True
+        except Exception as e: out["steps_why"] = f"{type(e).__name__}: {e}"
     out["skeleton"] = dict(BUSY); out["t_s"] = time.time() - t0; out["peak_gb"] = peak_gb()
     json.dump(out, open(d + "/fit.json", "w"), indent=1, default=float)
     print("fit", name, {k: (round(v, 2) if isinstance(v, float) else v) for k, v in out.items() if k not in ("trace",)}, flush=True)
