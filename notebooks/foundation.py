@@ -3525,7 +3525,7 @@ def _(
     priced_log = dict(fit_log)
     footprint_radius = ndimage.distance_transform_edt(footprint_bridged)
     # the order of consol.fit: merge close junctions, price, merge again, join the chains left at nodes of degree 2
-    _nodes, _edges, _merged = consol.merge_junctions(list(bridged_nodes), list(bridged_edges), footprint_radius, settings_priced)
+    _nodes, _edges, _merged = consol.merge_junctions(bridged_nodes, bridged_edges, footprint_radius, settings_priced)
     _nodes, _edges, removed_pieces = consol.consolidate(_nodes, _edges, evidence, footprint_radius, bridged_distance, settings_priced, priced_log)
     _nodes, _edges, _merged_again = consol.merge_junctions(_nodes, _edges, footprint_radius, settings_priced)
     priced_nodes, priced_edges = skelgraph.merge_deg2(_nodes, _edges)
@@ -3943,21 +3943,20 @@ def _(mo):
 
     The same chain on the whole field, with the pipeline's settings (the sliders above are for the window only), through the pipeline's own entry points: `consol.fit` (stages 20–25 in one call), `thin.cut` at 10 µm (stages 26 and 27), `fitfield.vessels` and `vstats.analyse` (stage 28 and the statistics of the network). This is what `python -m limbusmap` does with each burst after merging its tiles, and the session map is made of these networks.
 
-    It takes about 3 minutes per megapixel of field for the fit (a whole 1920 × 1200 frame: 6–8 minutes, and a few GB of memory). Switch it off to skip it. The tables are written to `annotation/<burst folder>/` in the working directory: `vessels.csv` (one row per vessel), `junctions.csv`, `network.json` and `profiles.npz`, as the pipeline writes them for each burst.
+    It takes about 3 minutes per megapixel of field for the fit (a whole 1920 × 1200 frame: 6–8 minutes, and a few GB of memory). It is off by default: switch it on to run it.
     """)
     return
 
 
 @app.cell
 def _(mo):
-    whole_field = mo.ui.switch(value=True, label="annotate the whole field")
+    whole_field = mo.ui.switch(value=False, label="annotate the whole field")
     whole_field
     return (whole_field,)
 
 
 @app.cell
 def _(
-    Path,
     UM_PER_PX,
     consol,
     field_od,
@@ -3992,10 +3991,6 @@ def _(
     print(f"Length {sum(_r['length_mm'] for _r in field_statistics['rows']):.1f} mm ({_net['length_density_mm_mm2']:.1f} mm per mm²); "
           f"speed reportable for {_speed['reportable']} vessels ({_speed['length_share'] * 100:.0f}% of the length), "
           f"median {_speed['median_um_s'] or float('nan'):.0f} µm/s (the frame rate allows up to {_speed['aliasing_limit_um_s']:.0f} µm/s)")
-    if field_statistics["rows"]:
-        _out = Path("annotation") / target_folder.name
-        vstats.write(field_statistics, field_vessels, str(_out))
-        print(f"Tables written to {_out.resolve()}")
     network_figure(field_od, field_valid, field_network, field_vessels, field_statistics["rows"], f"The whole field: {len(field_vessels)} vessels", 12.0)
     plt.show()
     mo.ui.table(vessel_table(field_statistics["rows"]), selection=None, page_size=20, label="Vessels of the whole field")

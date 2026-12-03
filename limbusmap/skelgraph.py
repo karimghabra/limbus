@@ -134,6 +134,5 @@ def merge_deg2(nodes, edges, keep=()):
     used = sorted({e["u"] for e in edges} | {e["v"] for e in edges})
     remap = {n: i for i, n in enumerate(used)}
     nodes = [nodes[n] for n in used]
-    for e in edges:
-        e["u"] = remap[e["u"]]; e["v"] = remap[e["v"]]
+    edges = [dict(e, u=remap[e["u"]], v=remap[e["v"]]) for e in edges]
     return nodes, edges
