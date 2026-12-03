@@ -929,6 +929,7 @@ def session_map():
     shot(win, "map_quick")
 
     tab.video_check.setChecked(True)
+    tab.steps_check.setChecked(True)
     tab.build_full()
     check(tab.job is not None and tab.job.kind == "full", "the full map starts")
     t0 = time.time()
