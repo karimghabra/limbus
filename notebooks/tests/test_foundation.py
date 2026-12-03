@@ -9,7 +9,8 @@ whole notebook on it as a script and checks what it prints and what it saves to 
 - short fixations: every fixation is shorter than the notebook needs to judge a pixel's fluctuation over time. The
   notebook must say so and finish, rather than fail after stabilizing.
 
-The notebook is exported with `marimo export script` and run with its animated previews switched off.
+The notebook runs as the session pipeline runs it (limbusmap/foundation_headless.py: its animated previews and its
+annotation section switched off in the source, then app.run()), in a process of its own.
 
 usage: python notebooks/tests/test_foundation.py   (from the repository root, in the notebooks' environment:
 notebooks/requirements.txt). It also runs under pytest.
@@ -27,7 +28,6 @@ from PIL import Image
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
-NOTEBOOK = ROOT / "notebooks" / "foundation.py"
 sys.path.insert(0, str(ROOT / "benchmarks"))
 from bench_common import _vessels  # noqa: E402  the vessel-network generator of the recording benchmarks
 
@@ -84,23 +84,16 @@ def fixational_path(rng, frames, start=(0.0, 0.0), step=1.0):
     return np.asarray(start) + np.cumsum(rng.normal(0, step, (frames, 2)), axis=0)
 
 
-def notebook_script(work):
-    """Export the notebook to a plain script in the folder work, with its animated previews off."""
-    path = Path(work) / "foundation_script.py"
-    subprocess.run([sys.executable, "-m", "marimo", "export", "script", str(NOTEBOOK), "-o", str(path)],
-                   check=True, capture_output=True)
-    text = path.read_text(encoding="utf-8")
-    assert text.count("SHOW_PREVIEWS = True") == 1, "the notebook's SHOW_PREVIEWS setting has moved"
-    path.write_text(text.replace("SHOW_PREVIEWS = True", "SHOW_PREVIEWS = False"), encoding="utf-8")
-    return path
+RUN = ("import sys; sys.path.insert(0, sys.argv[1]); from limbusmap import foundation_headless; "
+       "foundation_headless.load().app.run()")
 
 
 def run_notebook(burst, work):
     """Run the whole notebook on a burst in the folder work; return its printed log and the saved result."""
-    environment = dict(os.environ, LIMBUS_BURST=str(burst), MPLBACKEND="Agg")
+    environment = dict(os.environ, LIMBUS_BURST=str(burst), MPLBACKEND="Agg", FND_WORKERS="2")
     for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
         environment.setdefault(name, "1")
-    done = subprocess.run([sys.executable, str(notebook_script(work))], cwd=work, env=environment,
+    done = subprocess.run([sys.executable, "-c", RUN, str(ROOT)], cwd=work, env=environment,
                           capture_output=True, text=True)
     log = done.stdout + done.stderr
     assert done.returncode == 0, f"the notebook failed on {burst.name}:\n{log[-4000:]}"

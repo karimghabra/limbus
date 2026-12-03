@@ -43,6 +43,80 @@ def running_mean_by_fix(X, fix, w, rows=64):
     return out
 
 
+def on_anchor(d):
+    """Is every fixation really on the anchor? foundation keeps a fixation whatever its alignment came to; a tile that
+    the eye has left by more than its own size has nothing to align on. Each fixation's average, in the anchor's frame,
+    is compared with the anchor's average where both have data (vessel-scale structure, correlation: 0.84-0.95 for
+    aligned fixations, 0.03-0.11 for those foundation's own misfit flags, on the 11-27 recordings).
+    d: the notebook's definitions (anchor, fixations, anchor_to_reference, aligned_fixation_averages).
+    Returns the maps from the anchor's frame to each fixation's, the correlations, and which fixations are on the anchor."""
+    anchor = int(d["anchor"]); fixations = d["fixations"]
+    A = [np.asarray(d["anchor_to_reference"](fx), np.float64) for fx in fixations]
+
+    def det(a):                                                 # vessel-scale structure (3-12 px), no-data left out of the blurs
+        a = np.asarray(a, np.float32); m = (a > 0).astype(np.float32); L = np.log(np.maximum(a, 1.0)) * m
+        nb = lambda sg: cv2.GaussianBlur(L, (0, 0), sg) / np.maximum(cv2.GaussianBlur(m, (0, 0), sg), 1e-3)
+        return nb(3.0) - nb(12.0)
+    aa = np.asarray(fixations[anchor]["average"], np.float32); da = det(aa); fix_cc = []
+    for n in range(len(fixations)):
+        if n == anchor: fix_cc.append(1.0); continue
+        b = np.asarray(d["aligned_fixation_averages"][n], np.float32); mk = cv2.erode(((aa > 0) & (b > 0)).astype(np.uint8), np.ones((25, 25), np.uint8)) > 0
+        fix_cc.append(float(np.corrcoef(da[mk], det(b)[mk])[0, 1]) if mk.sum() >= MIN_OVERLAP else float("nan"))
+    return A, fix_cc, [bool(np.isfinite(c) and c >= MIN_CC) for c in fix_cc]
+
+
+def to_anchor_frames(d, A, on_anchor, stab=None):
+    """Every gated frame's temporal density (the notebook's temporal_frame) in the anchor's frame, (T, H, W) float32 with
+    NaN where there is no data; a fixation that is not on the anchor has no data. stab, if given, receives the
+    stabilised frames in the anchor's frame (uint16 DN, 0 = no data). Returns the stack, each frame's fixation and its
+    number in the recording."""
+    anchor = int(d["anchor"]); fixations = d["fixations"]; H, W = d["frame_shape"]
+
+    def to_anchor(img, n):                                       # as foundation_run.py (round 21: cubic; missing data warped separately)
+        if n == anchor: return np.asarray(img, np.float32)
+        a = np.asarray(img, np.float32); bad = ~np.isfinite(a)
+        o = cv2.warpPerspective(np.where(bad, 0, a), A[n], (W, H), flags=cv2.INTER_CUBIC | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+        wgt = cv2.warpPerspective((~bad).astype(np.float32), A[n], (W, H), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+        o[wgt < 0.999] = np.nan
+        return o
+    T = sum(len(fx["frames"]) for fx in fixations)
+    temporal = np.full((T, H, W), np.nan, np.float32); fix = np.zeros(T, int); gated = np.zeros(T, int); k = 0
+    gi = np.asarray(d["gated_indices"])
+    for n, fx in enumerate(fixations):
+        sf = d["stabilized_fixations"][n]
+        for i in range(len(fx["frames"])):
+            if on_anchor[n]:
+                if stab is not None:
+                    s = np.asarray(sf[i], np.float32); s[s <= 0] = np.nan
+                    stab[k] = np.clip(np.nan_to_num(to_anchor(s, n), nan=0.0), 0, 65535).astype(np.uint16)
+                temporal[k] = to_anchor(d["temporal_frame"](n, i), n)
+            elif stab is not None: stab[k] = 0                  # a fixation that is not on the anchor: no data
+            fix[k] = n; gated[k] = int(gi[fx["frames"][i]]); k += 1
+    return temporal, fix, gated
+
+
+def fitted_frames(fix, on_anchor):
+    """The frames the fit reads: limbus_fit.select_frames (fixations of MIN_FIX frames or more that are on the anchor;
+    no cap: the chunk is the cap)."""
+    return np.sort(np.concatenate([np.where(fix == n)[0] for n in np.unique(fix) if (fix == n).sum() >= MIN_FIX and on_anchor[n]] + [np.zeros(0, int)])).astype(int)
+
+
+def residual(Dn, fix):
+    """The fitted frames' temporal densities Dn (T, H, W) float32, NaN = no data, become the residual video in place:
+    density / gamma, minus each pixel's mean, sign turned so vessels are positive (r12.pre_from_foundation, mode
+    "fnd"), minus its running mean over SLOW frames within each fixation (r12.residual, limbus_fit.load_foundation),
+    0 where there is no data. Returns the residual (Dn itself), each pixel's mean, its count of frames with data and
+    the sum over frames of the squared residual after a 1 px blur (as limbus_fit.evidence_maps)."""
+    H, W = Dn.shape[1:]; fin = np.isfinite(Dn); cnt = fin.sum(0)
+    Dn /= GAMMA
+    with np.errstate(all="ignore"): m = np.nan_to_num(np.nanmean(Dn, 0))
+    np.copyto(Dn, m[None], where=~fin); Dn -= m[None]; Dn *= -1                          # H = -(D - m)
+    Dn -= running_mean_by_fix(Dn, fix, SLOW); Dn[~fin] = 0
+    sumsq = np.zeros((H, W), np.float64)
+    for h_ in Dn: sumsq += cv2.GaussianBlur(h_, (0, 0), 1.0) ** 2
+    return Dn, m, cnt, sumsq
+
+
 def main():
     rawp, crop, fr, fps, out = sys.argv[1:6]; crop = tuple(int(v) for v in crop.split(",")); f0, f1 = (int(v) for v in fr.split(",")); fps = float(fps)
     out = os.path.abspath(out); os.makedirs(out, exist_ok=True); t0 = time.time(); meta = dict(crop=list(crop), f0=f0, f1=f1, fps=fps, ok=False)
@@ -55,61 +129,24 @@ def main():
         foundation_nb = foundation_headless.load()
         _, d = foundation_nb.app.run(); os.chdir(cwd); meta["t_foundation_s"] = time.time() - t0
         anchor = int(d["anchor"]); fixations = d["fixations"]; H, W = d["frame_shape"]
-        A = [np.asarray(d["anchor_to_reference"](fx), np.float64) for fx in fixations]
-
-        def to_anchor(img, n):                                   # as foundation_run.py (round 21: cubic; missing data warped separately)
-            if n == anchor: return np.asarray(img, np.float32)
-            a = np.asarray(img, np.float32); bad = ~np.isfinite(a)
-            o = cv2.warpPerspective(np.where(bad, 0, a), A[n], (W, H), flags=cv2.INTER_CUBIC | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
-            wgt = cv2.warpPerspective((~bad).astype(np.float32), A[n], (W, H), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
-            o[wgt < 0.999] = np.nan
-            return o
-        # is every fixation really on the anchor? foundation keeps a fixation whatever its alignment came to; a tile
-        # that the eye has left by more than its own size has nothing to align on. Each fixation's average, in the
-        # anchor's frame, is compared with the anchor's average where both have data (vessel-scale structure, correlation:
-        # 0.84-0.95 for aligned fixations, 0.03-0.11 for those foundation's own misfit flags, on the 11-27 recordings).
-        def det(a):                                             # vessel-scale structure (3-12 px), no-data left out of the blurs
-            a = np.asarray(a, np.float32); m = (a > 0).astype(np.float32); L = np.log(np.maximum(a, 1.0)) * m
-            nb = lambda sg: cv2.GaussianBlur(L, (0, 0), sg) / np.maximum(cv2.GaussianBlur(m, (0, 0), sg), 1e-3)
-            return nb(3.0) - nb(12.0)
-        aa = np.asarray(fixations[anchor]["average"], np.float32); da = det(aa); fix_cc = []
-        for n in range(len(fixations)):
-            if n == anchor: fix_cc.append(1.0); continue
-            b = np.asarray(d["aligned_fixation_averages"][n], np.float32); mk = cv2.erode(((aa > 0) & (b > 0)).astype(np.uint8), np.ones((25, 25), np.uint8)) > 0
-            fix_cc.append(float(np.corrcoef(da[mk], det(b)[mk])[0, 1]) if mk.sum() >= MIN_OVERLAP else float("nan"))
-        on_anchor = [bool(np.isfinite(c) and c >= MIN_CC) for c in fix_cc]
-        if os.environ.get("FND_DEBUG"): np.savez_compressed(os.path.join(out, "averages.npz"), anchor=aa, aligned=np.asarray(d["aligned_fixation_averages"], np.float32), fix_cc=np.array(fix_cc))
+        A, fix_cc, on_anchor_ = on_anchor(d)
+        if os.environ.get("FND_DEBUG"): np.savez_compressed(os.path.join(out, "averages.npz"), anchor=np.asarray(fixations[anchor]["average"], np.float32), aligned=np.asarray(d["aligned_fixation_averages"], np.float32), fix_cc=np.array(fix_cc))
         T = sum(len(fx["frames"]) for fx in fixations)
         stab = np.lib.format.open_memmap(os.path.join(out, "stab.npy"), mode="w+", dtype=np.uint16, shape=(T, H, W))
-        temporal = np.full((T, H, W), np.nan, np.float32); fix = np.zeros(T, int); gated = np.zeros(T, int); k = 0
+        temporal, fix, gated = to_anchor_frames(d, A, on_anchor_, stab)
         gi = np.asarray(d["gated_indices"])
-        for n, fx in enumerate(fixations):
-            sf = d["stabilized_fixations"][n]
-            for i in range(len(fx["frames"])):
-                s = np.asarray(sf[i], np.float32); s[s <= 0] = np.nan
-                if on_anchor[n]:
-                    stab[k] = np.clip(np.nan_to_num(to_anchor(s, n), nan=0.0), 0, 65535).astype(np.uint16)
-                    temporal[k] = to_anchor(d["temporal_frame"](n, i), n)
-                else: stab[k] = 0                                  # a fixation that is not on the anchor: no data
-                fix[k] = n; gated[k] = int(gi[fx["frames"][i]]); k += 1
         fit_a = d["final_background_fits"][anchor]; fit_ok = np.asarray(fit_a["ok"], bool); density = np.asarray(fit_a["OD"], np.float32)
         quiet = np.asarray(d["quiet_pixels"][anchor], bool)
         meta.update(n_raw=int(len(d["raw_burst"])), n_gated=int(T), anchor=anchor, fix_lengths=[int(len(fx["frames"])) for fx in fixations],
-                    ref_raw=[int(gi[fx["reference"]]) for fx in fixations], to_anchor=[a.tolist() for a in A], fix_cc=[None if not np.isfinite(c) else round(c, 3) for c in fix_cc], on_anchor=on_anchor,
+                    ref_raw=[int(gi[fx["reference"]]) for fx in fixations], to_anchor=[a.tolist() for a in A], fix_cc=[None if not np.isfinite(c) else round(c, 3) for c in fix_cc], on_anchor=on_anchor_,
                     misfit=[float(fx.get("misfit", np.nan)) if np.isfinite(fx.get("misfit", np.nan)) else None for fx in fixations])
-        del d, sf, fit_a; foundation_nb = None; gc.collect(); stab.flush()
-        # frames for the fit: limbus_fit.select_frames (no cap: the chunk is the cap)
+        del d, fit_a; foundation_nb = None; gc.collect(); stab.flush()
         cov = {n: float(np.mean([np.isfinite(temporal[i])[fit_ok].mean() for i in np.where(fix == n)[0][::4]])) for n in np.unique(fix)} if fit_ok.any() else {}
-        sel = np.sort(np.concatenate([np.where(fix == n)[0] for n in np.unique(fix) if (fix == n).sum() >= MIN_FIX and on_anchor[n]] + [np.zeros(0, int)])).astype(int)
+        sel = fitted_frames(fix, on_anchor_)
         meta.update(gated=gated.tolist(), fix=fix.tolist(), sel=sel.tolist(), cover={int(k_): v for k_, v in cov.items()})
         if len(sel) >= MIN_FIX:
-            Dn = temporal[sel]; del temporal; fin = np.isfinite(Dn); cnt = fin.sum(0)
-            Dn /= GAMMA                                           # r12.pre_from_foundation, mode "fnd"
-            with np.errstate(all="ignore"): m = np.nan_to_num(np.nanmean(Dn, 0))
-            np.copyto(Dn, m[None], where=~fin); Dn -= m[None]; Dn *= -1                      # H = -(D - m)
-            Hv = Dn - running_mean_by_fix(Dn, fix[sel], SLOW); del Dn; Hv[~fin] = 0            # r12.residual, limbus_fit.load_foundation
-            sumsq = np.zeros((H, W), np.float64)
-            for h_ in Hv: sumsq += cv2.GaussianBlur(h_, (0, 0), 1.0) ** 2                      # as limbus_fit.evidence_maps
+            Dn = temporal[sel]; del temporal
+            Hv, m, cnt, sumsq = residual(Dn, fix[sel]); del Dn
             np.save(os.path.join(out, "hv.npy"), Hv.astype(np.float16)); del Hv
             ms = np.zeros((H, W), np.float64); mc = np.zeros((H, W), np.int32)
             for j in sel: s = stab[j]; ms += s; mc += s > 0

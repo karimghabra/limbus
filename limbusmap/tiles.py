@@ -70,6 +70,29 @@ def compose(A, B):
     return np.hstack([A[:, :2] @ B[:, :2], (A[:, :2] @ B[:, 2] + A[:, 2])[:, None]])
 
 
+def seen_enough(count, nsel):
+    """limbus_fit's rule for a pixel of the field: the residual video has data there in >= 60 % of the nsel fitted frames,
+    and in >= 40 of them or 80 %."""
+    return (nsel > 0) & (count >= MIN_COVER * nsel) & (count >= np.minimum(40, 0.8 * nsel))
+
+
+def close_field(valid, okm, count):
+    """Gaps in the field up to 8 px wide whose pixels have data in 40 frames or more are closed (the eye carries a strip
+    of tissue out of one tile's frame while the next tile's frame has not reached it); okm: where the background fit holds."""
+    from scipy import ndimage as ndi
+    return valid | (ndi.binary_closing(valid, np.ones((9, 9), bool)) & okm & (count >= 40))
+
+
+def variance_z(V, valid, quiet):
+    """The residual variance V in noise units: its log, less the median over the quiet pixels of the field, over their
+    robust spread (all pixels of the field when fewer than 100 are quiet); 0 outside the field."""
+    lv = np.log(V + 1e-12); q = valid & quiet
+    if q.sum() < 100: q = valid
+    if not valid.any(): return np.zeros(V.shape, np.float32)
+    med = np.median(lv[q]); mad = 1.4826 * np.median(np.abs(lv[q] - med)) + 1e-9
+    return np.where(valid, (lv - med) / mad, 0).astype(np.float32)
+
+
 def main():
     d = sys.argv[1]; t0 = time.time(); plan = json.load(open(d + "/plan.json")); s0, s1 = plan["span"]; N = s1 - s0
     raw = np.load(d + "/raw.npy", mmap_mode="r"); H, W = raw.shape[1:]
@@ -263,21 +286,15 @@ def main():
     # the fitted frames of the tile the pixel lies deepest in (each tile drops its own blurred frames); a pixel is in
     # when one chunk passes. Gaps up to 8 px wide that have 40 frames or more are closed (the eye carries a strip of
     # tissue out of one tile's frame while the next tile's frame has not reached it).
-    from scipy import ndimage as ndi
     valid = np.zeros((Hc, Wc), bool)
     for ci in range(nch):
         nloc = np.zeros((Hc, Wc), np.float32); bw = np.zeros((Hc, Wc), np.float32)
         for p in P:
             if p["ci"] != ci: continue
             ds, sr = p["dst"], p["src"]; mk = p["wgt"][sr] > bw[ds]; nloc[ds][mk] = p["nsel"]; bw[ds][mk] = p["wgt"][sr][mk]
-        valid |= (nloc > 0) & (union[ci] >= MIN_COVER * nloc) & (union[ci] >= np.minimum(40, 0.8 * nloc))
-    union = union.sum(0); valid &= okm
-    valid |= ndi.binary_closing(valid, np.ones((9, 9), bool)) & okm & (union >= 40)
-    lv = np.log(V + 1e-12); q = valid & quiet
-    if q.sum() < 100: q = valid
-    if valid.any():
-        med = np.median(lv[q]); mad = 1.4826 * np.median(np.abs(lv[q] - med)) + 1e-9; Vz = np.where(valid, (lv - med) / mad, 0).astype(np.float32)
-    else: Vz = np.zeros((Hc, Wc), np.float32)
+        valid |= seen_enough(union[ci], nloc)
+    union = union.sum(0); valid = close_field(valid & okm, okm, union)
+    Vz = variance_z(V, valid, quiet)
     mean8 = np.where(mean_stab > 0, np.clip((mean_stab / il - 0.5) / 0.65, 0, 1) * 254 + 1, 0).astype(np.uint8)
     # seams: what is left between two patches where they overlap (blocks of about 96 px, each block's shift by
     # normalised cross-correlation within +-4 px; blocks with a clear peak only)
