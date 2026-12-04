@@ -164,7 +164,7 @@ def run_quick(session, out, burst=None, show=False, log=print):
         n = short(d); q = os.path.join(out, "quick", n + ".npz"); bd = os.path.join(out, "bursts", n)
         if os.path.exists(q) or os.path.exists(os.path.join(bd, "field", "maps.npz")): continue
         t = time.time(); os.makedirs(bd, exist_ok=True); lg = os.path.join(bd, "log.txt")
-        if not os.path.exists(os.path.join(bd, "scan.npz")): BU.run("scan", [d, os.path.join(bd, "scan.npz")], lg, threads=2, cap_gb=2.0, timeout_s=900)
+        if not os.path.exists(os.path.join(bd, "scan.npz")): BU.run("scan", [d, os.path.join(bd, "scan.npz")], lg, threads=2, cap_gb=2.0, timeout_s=900, extra_env=dict(SCAN_THREADS="2"))
         if not os.path.exists(os.path.join(bd, "plan.json")) and os.path.exists(os.path.join(bd, "scan.npz")): BU.run("plan", [os.path.join(bd, "scan.npz"), os.path.join(bd, "plan.json")], lg, threads=1, cap_gb=1.0, timeout_s=120)
         plan = json.load(open(os.path.join(bd, "plan.json"))) if os.path.exists(os.path.join(bd, "plan.json")) else dict(ok=False, why="the frames could not be read")
         if not plan.get("ok"):

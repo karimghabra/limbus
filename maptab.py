@@ -957,7 +957,8 @@ class MapTab(QtWidgets.QWidget):
         self.full_btn = QtWidgets.QPushButton("Build the full map")
         self.full_btn.setToolTip(
             "Every burst stabilised and fitted, registered together and merged:\n"
-            "about 16 min per 20 s burst. A run that is cancelled continues\n"
+            "about 7-9 min per 20 s burst on this machine; less when recordings\n"
+            "are on a local disk. A run that is cancelled continues\n"
             "where it stopped next time.")
         self.full_btn.clicked.connect(self.build_full)
         row.addWidget(self.quick_btn)

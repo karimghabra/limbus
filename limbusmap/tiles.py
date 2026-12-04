@@ -15,7 +15,8 @@ A pixel is in the field when the merged residual video has data there in >= 60 %
 limbus_fit's rule, applied to the merged count.
 Writes DIR/field/: maps.npz (mean_od, residual_var_z, valid, count, mean8, quiet), hvp.npy (H, W, N float16; sample t =
 raw frame span[0] + t, zeros where no data), stab8.npy (uint8 display frames, 0 = no data), merge.json.
-Usage: merge.py DIR [--display]      (DIR holds plan.json, raw.npy and patches/; --display: only the display frames again)
+Usage: merge.py DIR [--display | --no-display]   (DIR holds plan.json, raw.npy and patches/; --display: only the display
+frames again; --no-display: no display frames, for a run that neither plays the burst back nor keeps its steps)
 
 Ported from the whole-field playback prototype (merge.py); file-cache release through sysutil.py."""
 import sys, os, json, time, glob, numpy as np, cv2
@@ -233,11 +234,12 @@ def main():
     # frame stacks
     os.makedirs(d + "/field", exist_ok=True)
     only_display = "--display" in sys.argv                   # only the display frames again (same placement): the maps and the residual video stay
+    display = only_display or "--no-display" not in sys.argv  # --no-display: no display frames (nothing reads them without a playback or the steps)
     hv = None if only_display else np.lib.format.open_memmap(d + "/field/hv.npy", mode="w+", dtype=np.float16, shape=(N, int(Hc), int(Wc)))
-    st = np.lib.format.open_memmap(d + "/field/stab8.npy", mode="w+", dtype=np.uint8, shape=(N, int(Hc), int(Wc)))
+    st = np.lib.format.open_memmap(d + "/field/stab8.npy", mode="w+", dtype=np.uint8, shape=(N, int(Hc), int(Wc))) if display else None
     nch = len(plan["chunks"]); union = np.zeros((nch, Hc, Wc), np.int32); chunk_of = np.searchsorted([c1 - s0 for c0, c1 in plan["chunks"]], np.arange(N), side="right"); fitted = np.zeros(N, bool); shown = np.zeros(N, np.float32)
     for p in P:
-        m = p["meta"]; p["hvm"] = None if only_display else np.load(p["dir"] + "/hv.npy", mmap_mode="r"); p["stm"] = np.load(p["dir"] + "/stab.npy", mmap_mode="r")
+        m = p["meta"]; p["hvm"] = None if only_display else np.load(p["dir"] + "/hv.npy", mmap_mode="r"); p["stm"] = np.load(p["dir"] + "/stab.npy", mmap_mode="r") if display else None
         gt = np.asarray(m["gated"]) + p["f0"]; sel = np.asarray(m["sel"], int)
         p["t_stab"] = {int(t): j for j, t in enumerate(gt)}; p["t_hv"] = {int(gt[j]): k for k, j in enumerate(sel)}
         y0, x0, h, w = p["tile"]; ya, yb, xa, xb = max(p["iy"], 0), min(p["iy"] + h, Hc), max(p["ix"], 0), min(p["ix"] + w, Wc)
@@ -250,16 +252,18 @@ def main():
         h, w = a.shape; a = np.asarray(a, np.float32); ok = cv2.warpAffine((a != 0).astype(np.float32), p["Aw"], (w, h), flags=cv2.INTER_LINEAR, borderValue=0) > 0.999
         return np.where(ok, cv2.warpAffine(a, p["Aw"], (w, h), flags=cv2.INTER_LINEAR, borderValue=0), 0)
     nt = {ci: sum(1 for p in P if p["ci"] == ci) for ci in set(p["ci"] for p in P)}
-    for p in P: p["msw"] = np.asarray(frame(p, p["z"]["mean_stab"]), np.float32)        # the patch's mean in the frames' geometry: the level every frame is shown at
+    for p in P: p["msw"] = np.asarray(frame(p, p["z"]["mean_stab"]), np.float32) if display else None      # the patch's mean in the frames' geometry: the level every frame is shown at
     K3 = np.ones((3, 3), np.uint8)       # the stabilised frames carry a pixel blended with the empty outside at their data edge: two pixels are taken off for display
     for t in range(N):
-        bh = np.zeros((Hc, Wc), np.float32); fh = np.zeros((Hc, Wc), np.float16); num = np.zeros((Hc, Wc), np.float32); den = np.zeros((Hc, Wc), np.float32); nh = ns = 0; nci = 1
+        bh = np.zeros((Hc, Wc), np.float32); fh = np.zeros((Hc, Wc), np.float16); nh = ns = 0; nci = 1
+        if display: num = np.zeros((Hc, Wc), np.float32); den = np.zeros((Hc, Wc), np.float32)
         for p in P:
             ds, sr = p["dst"], p["src"]
             if t in p["t_hv"] and not only_display:
                 a = frame(p, p["hvm"][p["t_hv"][t]])[sr]; wg = np.where(a != 0, p["wgt"][sr], 0); mk = wg > bh[ds]
                 fh[ds][mk] = a[mk]; bh[ds][mk] = wg[mk]; nh += 1
-            if t in p["t_stab"]:
+            if t in p["t_stab"] and not display: ns += 1; nci = nt[p["ci"]]
+            elif t in p["t_stab"]:
                 # display: the tiles are blended with their feather weights, so that no seam shows (the residual
                 # video above is not blended: each pixel comes from one tile, its noise untouched)
                 a = frame(p, p["stm"][p["t_stab"][t]])[sr]; wg = np.where(cv2.erode((a > 0).astype(np.uint8), K3, iterations=2) > 0, p["wgt"][sr], 0)
@@ -267,14 +271,15 @@ def main():
                 if ok.any():                                       # exposure and gain drift over a burst, and each tile drops its own frames: every tile frame is shown at the level of its tile's mean
                     lv = float(np.median(a[ok][::5])); a = a * (float(np.median(p["msw"][sr][ok][::5])) / lv if lv > 0 else 1.0)
                 num[ds] += wg * a; den[ds] += wg; ns += 1; nci = nt[p["ci"]]
-        st[t] = np.where(den > 0, np.clip((num / np.maximum(den, 1e-6) / il - 0.5) / 0.65, 0, 1) * 254 + 1, 0).astype(np.uint8)
-        if t % 32 == 31: release(st)
+        if display:
+            st[t] = np.where(den > 0, np.clip((num / np.maximum(den, 1e-6) / il - 0.5) / 0.65, 0, 1) * 254 + 1, 0).astype(np.uint8)
+            if t % 32 == 31: release(st)
         if only_display: continue
         hv[t] = fh
         if t % 32 == 31: release(hv)
         if nh: union[min(chunk_of[t], nch - 1)] += fh != 0; fitted[t] = True
         shown[t] = ns / nci
-    st.flush()
+    if display: st.flush()
     if only_display: print("merge: display frames written again", d, f"{time.time() - t0:.0f} s", flush=True); return
     hv.flush(); nfit = int(fitted.sum())
     # the residual video again with each pixel's time series in one piece (H, W, T): reading it along a vessel then

@@ -168,7 +168,7 @@ the rough mosaic with the new burst outlined in red.
 
 The **Map** tab works on the current session, or on any folder of bursts
 (**Choose session folder…**). Its **Build** panel runs the full map
-(`python -m limbusmap SESSION`, about 16 min per 20 s burst; tick *with each
+(`python -m limbusmap SESSION`; times in limbusmap/README.md; tick *with each
 burst's annotated playback* on the first build to get the playbacks), with
 its log, progress and **Cancel**; a cancelled build continues where it
 stopped next time. A quick map after a burst does not wait for a running
