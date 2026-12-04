@@ -174,7 +174,7 @@ def prune(F, drop, stub=15.0, smooth=True):
     return out
 
 
-def cut(F, od, vz, valid, cutoff_um, Hv=None, p=None, by="piece", passes=4, cal=None, rec=None):
+def cut(F, od, vz, valid, cutoff_um, Hv=None, p=None, by="piece", passes=4, cal=None, rec=None, ev=None):
     """Junctions, crossings and vessels of the fitted network without its thin vessels. The stage is run; every piece
     of the fitted network gets an equivalent diameter (d_equiv, on its stretch clear of the nodes); pieces below the
     cutoff are taken out, nodes left with two arms are dissolved, and the stage is run again on what is left, so that
@@ -186,11 +186,14 @@ def cut(F, od, vz, valid, cutoff_um, Hv=None, p=None, by="piece", passes=4, cal=
     R['vessel_d_from'] says where it comes from: 'width' (fitted, 20 um and more) or 'contrast' (below; 20.0 there
     means as dark as a 20 um vessel or darker, with a width the blur hides).
     rec: None, or a callable rec(stage, **data) handed the continuity stage of the network as fitted (first pass:
-    'continuity') and the network after the cut ('thin')."""
-    from . import resolve as RS
-    dropped = []; n_pass = 0; F0 = F
+    'continuity') and the network after the cut ('thin').
+    ev: consol.evidence(od, vz, valid) when it is at hand already; it and the lifted evidence are made once for all
+    the passes (they depend on the field only)."""
+    from . import resolve as RS, consol
+    dropped = []; n_pass = 0; F0 = F; lifted = None
+    if ev is None: ev = consol.evidence(od, vz, valid)
     while True:
-        R, S = RS.resolve(F, od, vz, valid, Hv=Hv, p=p); M = measures(S); de = np.array([d_equiv(m, cal) for m in M]); Lc = np.array([max(m["Lc"], 1.0) for m in M])
+        R, S = RS.resolve(F, od, vz, valid, ev=ev, Hv=Hv, p=p, lifted=lifted); M = measures(S); lifted = S.get("lifted"); de = np.array([d_equiv(m, cal) for m in M]); Lc = np.array([max(m["Lc"], 1.0) for m in M])
         if rec is not None and n_pass == 0: rec("continuity", R=R, S=S, d_piece=de)
         vp = vessel_of_piece(R, len(M)); pooled_d = de.copy()
         for v in np.unique(vp[vp >= 0]):

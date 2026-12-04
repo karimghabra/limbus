@@ -231,8 +231,11 @@ def solve_cluster(c, S):
 
 
 # ------------------------------------------------------------------ the whole stage
-def resolve(F, od, vz, valid, ev=None, Hv=None, p=None, fp=None):
+def resolve(F, od, vz, valid, ev=None, Hv=None, p=None, fp=None, lifted=None):
+    """lifted: the evid.Lifted of ev["odl"] and valid when it is at hand already (S["lifted"] of an earlier run on the
+    same field)"""
     S = prepare(F, od, vz, valid, ev, Hv, p); p = S["p"]
+    if lifted is not None: S["lifted"] = lifted
     C = clusters(S); S["clusters"] = C
     for c in C:
         c["pairs"], c["scores"], c["margin"] = solve_cluster(c, S)

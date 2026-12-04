@@ -9,7 +9,7 @@ network for viewers, steps.py), and DIR/fit.json. With --keep-steps every stage 
 (steps.py); the fit is then made again even where base.pkl exists, since base.pkl holds only its result.
 Usage: fit_field.py DIR NAME [cutoff_um] [--keep-steps]
 
-Ported from the whole-field playback prototype (fit_field.py), with its two repairs of the consolidated fit (the ring that never ends in merge_deg2, one full-field mask per piece); memory caps through sysutil.py."""
+Ported from the whole-field playback prototype (fit_field.py), with its repair of the consolidated fit (the ring that never ends in merge_deg2; its other repair, no full-field mask per piece, is consol.OtherVessels); memory caps through sysutil.py."""
 import sys, os, json, pickle, time, traceback, warnings, numpy as np
 warnings.filterwarnings("ignore")
 from . import consol
@@ -51,25 +51,6 @@ def merge_deg2(nodes, edges, keep=()):
 SG.merge_deg2 = merge_deg2                      # consol calls it through the module
 
 
-class OtherVessels:
-    """The mask 'footprint pixels of another piece', made when it is asked for. consol.fit_geometry keeps one such
-    full-field mask for every piece until the end: pieces x field bytes, nothing on a 320 x 480 window, 3.7 GB on a
-    2.8-megapixel field with 1340 pieces and past the cap on a 3.3-megapixel one. The mask is only ever read through
-    .astype(np.float32), so this object in its place gives the same numbers."""
-    def __init__(self, own, k): self.own, self.k = own, k
-    def astype(self, dtype): return ((self.own >= 0) & (self.own != self.k)).astype(dtype)
-
-
-def lean_geometry():
-    """consol.fit_geometry with the one line that builds the mask replaced (the rest is the original source)"""
-    import inspect
-    src = inspect.getsource(consol.fit_geometry); line = "other = (own >= 0) & (own != k)"
-    assert src.count(line) == 1, "consol.fit_geometry has changed: check OtherVessels against it"
-    consol.__dict__["_OtherVessels"] = OtherVessels
-    exec(compile(src.replace(line, "other = _OtherVessels(own, k)"), consol.__file__, "exec"), consol.__dict__)
-
-
-lean_geometry()
 BUSY = {}
 _graph_of = consol.graph_of
 
@@ -108,9 +89,9 @@ def main():
     try:
         if not mj.get("ok"): raise RuntimeError(mj.get("why", "the merged field is empty"))
         m = np.load(d + "/field/maps.npz"); od, vz, valid = m["mean_od"], m["residual_var_z"], m["valid"].astype(bool)
-        bp = d + "/fit/base.pkl"
+        bp = d + "/fit/base.pkl"; cap(CAP_GB * 1e9); ev = consol.evidence(od, vz, valid)       # the evidence maps: made once, for the fit and the continuity stage
         if os.path.exists(bp) and rec is None: F = pickle.load(open(bp, "rb"))
-        else: cap(CAP_GB * 1e9); F = consol.fit(od, vz, valid, rec=rec); pickle.dump(F, open(bp, "wb"))
+        else: F = consol.fit(od, vz, valid, rec=rec, ev=ev); pickle.dump(F, open(bp, "wb"))
         out["t_fit_s"] = time.time() - t0; t1 = time.time()
         if not F["export"]: raise RuntimeError("the fit found no vessel")
         cap(CAP_GB * 1e9 + os.path.getsize(d + "/field/hvp.npy"))                   # the residual video is mapped, not loaded
@@ -123,7 +104,7 @@ def main():
                 except (ValueError, OSError, AttributeError): return
                 madvise_dontneed(hvm)
         threading.Thread(target=letgo, daemon=True).start()
-        R, S, info = thin.cut(F, od, vz, valid, cutoff, Hv=Hv, rec=rec); out["t_stage_s"] = time.time() - t1; t2 = time.time()
+        R, S, info = thin.cut(F, od, vz, valid, cutoff, Hv=Hv, rec=rec, ev=ev); out["t_stage_s"] = time.time() - t1; t2 = time.time()
         madvise_dontneed(hvm)                                                       # MADV_DONTNEED: the pages read so far go back to the file cache
         pickle.dump(R, open(d + "/fit/resolved.pkl", "wb")); pickle.dump(info["dropped"], open(d + "/fit/dropped.pkl", "wb"))
         V = vessels(R, Hv); fps = plan["fps"]

@@ -96,10 +96,14 @@ pick them with `--bursts NAME ...`): the recorder's *Patient session* does that,
 burst and the full map from its Map tab (README.md, "Patient sessions and the Map tab"). The output goes to `SESSION_DIR\limbusmap` unless `-o` says otherwise. On
 Windows the per-step memory cap is enforced by the watchdog only (no address-space limit).
 
-Time on this machine (6 threads), measured on the recordings of 2026-11-27 (1920 x 632 px strips at 59 fps): 6 min
-for a 5 s burst, 16 min for a 17-20 s span; the map of three bursts takes 15 s. Peak memory 2 GB per process, about
-4 GB in all (two tiles are preprocessed at a time). Full frames have about twice the pixels of a strip: expect about
-twice the time.
+Time on this machine, measured on the recordings of 2026-11-27 (1920 x 632 px strips at 59 fps): a 20 s span takes
+7-9 min with the default 6 threads (scan 140 s, raw 5 s, patches 220 s, merge 85 s, fit 65 s, stats 15 s; the earlier
+code took 13.6 min, with the same results to the byte); with `--threads 3` on a busy machine, 7 min for a 5 s burst
+and 18 and 28 min for 17-20 s spans (the earlier code: 14, 41 and 45 min). The map of three bursts takes 15 s. The
+scan and the raw step read the recording: from a Windows drive seen from WSL that is ~70 ms a frame against 2-5 ms
+from a local disk, so a slow recording is copied to local disk once, during the scan. Peak memory 1.7 GB per process;
+with `--threads 6` three tiles are preprocessed at a time (two threads each), about 5 GB in all. Full frames have
+about twice the pixels of a strip: expect about twice the time.
 
 ## Tests
 
@@ -155,5 +159,5 @@ eight-fixation exam.
       the area you want mapped.
 - [ ] Optional: one field recorded twice (blink, re-fixate, same target) gives a repeatability check.
 
-**After the session**: `python -m limbusmap SESSION` (about 16 min per 20 s strip), then open `OUT/map/map.html`.
+**After the session**: `python -m limbusmap SESSION` (about 8 min per 20 s strip with 6 threads), then open `OUT/map/map.html`.
 <!-- /protocol -->

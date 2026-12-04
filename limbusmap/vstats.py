@@ -353,11 +353,14 @@ def pulse(prods, rows, fps, win_s=0.25, step_s=None, band=(0.7, 2.5), n_surr=300
     for k in ids:
         prod, ar = prods[k]; v0 = byv[k]["speed_px_frame"]; n = min(len(p["num"]) for p in prod.values()); starts = np.arange(0, max(n - win, 0) + 1, step)
         cs = {lag: tuple(np.concatenate([np.zeros((1, x.shape[1])), np.cumsum(x[:n], 0, dtype=np.float64)]) for x in (p["num"], p["ea"], p["eb"])) for lag, p in prod.items()}
-        vq = v0 * (1 + ms); C = np.zeros((len(starts), len(ms))); vt = np.full(len(starts), np.nan)
+        vq = v0 * (1 + ms); C = np.zeros((len(starts), len(ms))); vt = np.full(len(starts), np.nan); live, wins = [], []
         for i, s in enumerate(starts):
             e = min(s + win, n); sums = {lag: (prod[lag]["D"], c[0][e] - c[0][s], c[1][e] - c[1][s], c[2][e] - c[2][s], prod[lag]["ok"]) for lag, c in cs.items()}
             if all(x[2].max() <= 0 for x in sums.values()): continue
-            S, cnt = VSP._curve(sums, vq); C[i] = np.where(cnt > 0, S, 0.0); vt[i] = vq[int(np.argmax(C[i]))] if C[i].max() > 0 else np.nan
+            live.append(i); wins.append(sums)
+        if wins:                                                     # every window's curve at once (the same numbers as one at a time)
+            S, cnt = VSP._curves(wins, vq)
+            for i, Si in zip(live, S): C[i] = np.where(cnt > 0, Si, 0.0); vt[i] = vq[int(np.argmax(C[i]))] if C[i].max() > 0 else np.nan
         curves.append(C); per[k] = vt; tc = (starts + 0.5 * win) / fps
     n = min(len(c) for c in curves); curves = [c[:n] for c in curves]; tc = tc[:n]; dt = step / fps
     w = np.array([max(byv[k]["speed_score"], 0.0) for k in ids])

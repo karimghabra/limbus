@@ -12,7 +12,8 @@ foundation keeps every fixation, and a tile the eye has left by more than its ow
 
 Writes OUT/: maps.npz (sum_od, count, sumsq, mean_stab, fit_ok, quiet, density), hv.npy (float16, fitted frames),
 stab.npy (uint16 DN, every gated frame, 0 = no data), meta.json.
-Usage: fnd_patch.py RAW.npy Y0,X0,H,W F0,F1 FPS OUT      (RAW.npy: the span's raw frames, (N, H, W) uint16)
+Usage: patch.py RAW.npy Y0,X0,H,W F0,F1 FPS OUT [...]   (RAW.npy: the span's raw frames, (N, H, W) uint16; more
+  patches may follow, five arguments each: they run one after the other in the same process)
 Ported from the whole-field playback prototype (fnd_patch.py); the notebook is the repository's own
 (foundation_headless.py)."""
 import os, sys, json, time, gc, shutil, traceback
@@ -117,17 +118,19 @@ def residual(Dn, fix):
     return Dn, m, cnt, sumsq
 
 
-def main():
-    rawp, crop, fr, fps, out = sys.argv[1:6]; crop = tuple(int(v) for v in crop.split(",")); f0, f1 = (int(v) for v in fr.split(",")); fps = float(fps)
+NEEDS = ("anchor", "fixations", "anchor_to_reference", "aligned_fixation_averages", "frame_shape", "stabilized_fixations",
+         "temporal_frame", "gated_indices", "final_background_fits", "quiet_pixels", "raw_burst")     # what is read from the notebook
+
+
+def one(nb, rawp, crop, f0, f1, fps, out):
+    """One patch through the notebook module nb (foundation_headless.load); writes OUT/ (see the module's docstring)."""
     out = os.path.abspath(out); os.makedirs(out, exist_ok=True); t0 = time.time(); meta = dict(crop=list(crop), f0=f0, f1=f1, fps=fps, ok=False)
-    burst = os.path.join(out, "burst_crop"); work = os.path.join(out, "work")
+    burst = os.path.join(out, "burst_crop"); work = os.path.join(out, "work"); cwd = os.getcwd()
     try:
         raw = np.load(rawp, mmap_mode="r"); write_burst(raw, crop, f0, f1, fps, burst); del raw
-        os.environ["LIMBUS_BURST"] = burst; os.makedirs(work, exist_ok=True); cwd = os.getcwd(); os.chdir(work)
-        from . import foundation_headless
+        os.environ["LIMBUS_BURST"] = burst; os.makedirs(work, exist_ok=True); os.chdir(work)
         meta["notebook"] = "notebooks/foundation.py"
-        foundation_nb = foundation_headless.load()
-        _, d = foundation_nb.app.run(); os.chdir(cwd); meta["t_foundation_s"] = time.time() - t0
+        _, d = nb.app.run(); os.chdir(cwd); meta["t_foundation_s"] = time.time() - t0
         anchor = int(d["anchor"]); fixations = d["fixations"]; H, W = d["frame_shape"]
         A, fix_cc, on_anchor_ = on_anchor(d)
         if os.environ.get("FND_DEBUG"): np.savez_compressed(os.path.join(out, "averages.npz"), anchor=np.asarray(fixations[anchor]["average"], np.float32), aligned=np.asarray(d["aligned_fixation_averages"], np.float32), fix_cc=np.array(fix_cc))
@@ -140,7 +143,7 @@ def main():
         meta.update(n_raw=int(len(d["raw_burst"])), n_gated=int(T), anchor=anchor, fix_lengths=[int(len(fx["frames"])) for fx in fixations],
                     ref_raw=[int(gi[fx["reference"]]) for fx in fixations], to_anchor=[a.tolist() for a in A], fix_cc=[None if not np.isfinite(c) else round(c, 3) for c in fix_cc], on_anchor=on_anchor_,
                     misfit=[float(fx.get("misfit", np.nan)) if np.isfinite(fx.get("misfit", np.nan)) else None for fx in fixations])
-        del d, fit_a; foundation_nb = None; gc.collect(); stab.flush()
+        del d, fit_a; gc.collect(); stab.flush()
         cov = {n: float(np.mean([np.isfinite(temporal[i])[fit_ok].mean() for i in np.where(fix == n)[0][::4]])) for n in np.unique(fix)} if fit_ok.any() else {}
         sel = fitted_frames(fix, on_anchor_)
         meta.update(gated=gated.tolist(), fix=fix.tolist(), sel=sel.tolist(), cover={int(k_): v for k_, v in cov.items()})
@@ -154,12 +157,28 @@ def main():
                                 mean_stab=(ms / np.maximum(mc, 1)).astype(np.float32), fit_ok=fit_ok, quiet=quiet, density=density)
             meta["ok"] = True
         else: meta["error"] = f"no fixation of {MIN_FIX} frames or more among {T} gated frames"
+        del stab
     except Exception as e:
         meta["error"] = f"{type(e).__name__}: {e}"; meta["trace"] = traceback.format_exc()[-3000:]
+    os.chdir(cwd); gc.collect()
     shutil.rmtree(burst, ignore_errors=True); shutil.rmtree(work, ignore_errors=True)
     meta["t_s"] = time.time() - t0; meta["peak_gb"] = peak_gb()
     json.dump(meta, open(os.path.join(out, "meta.json"), "w"))
     print("patch", os.path.basename(out), "ok" if meta["ok"] else "FAILED " + meta.get("error", ""), {k: (round(v, 1) if isinstance(v, float) else v) for k, v in meta.items() if k in ("n_raw", "n_gated", "fix_lengths", "fix_cc", "t_s", "peak_gb")}, len(meta.get("sel", [])), "fitted", flush=True)
+
+
+def main():
+    """patch.py RAW Y0,X0,H,W F0,F1 FPS OUT [RAW Y0,X0,H,W F0,F1 FPS OUT ...]: the patches one after the other in this
+    process (the notebook is read and its packages imported once); a patch whose meta.json exists is skipped."""
+    a = sys.argv[1:]
+    if not a or len(a) % 5: raise SystemExit(__doc__)
+    from . import foundation_headless
+    nb = foundation_headless.load(needs=NEEDS)
+    for k in range(0, len(a), 5):
+        rawp, crop, fr, fps, out = a[k:k + 5]
+        if os.path.exists(os.path.join(out, "meta.json")): continue
+        f0, f1 = (int(v) for v in fr.split(","))
+        one(nb, rawp, tuple(int(v) for v in crop.split(",")), f0, f1, float(fps), out)
 
 
 if __name__ == "__main__":

@@ -15,7 +15,7 @@ is smooth: its width is that of a red-cell cluster) is interpolated instead of t
 Because the sums are kept per frame pair, any time window, a bootstrap over time blocks, and a speed time series come
 from the same arrays. Frames the pipeline gated out are zero rows of the kymograph and drop out of every sum.
 
-Ported from the vessel statistics prototype (vspeed.py), unchanged."""
+Ported from the vessel statistics prototype (vspeed.py); the bootstrap's resamples are evaluated together."""
 import numpy as np
 from scipy.interpolate import CubicSpline
 
@@ -104,16 +104,41 @@ def blocks(prod, block):
     return out
 
 
+def _curves(sums_list, vs):
+    """_curve for many sets of sums over the same lags and shifts at once (one spline through all of them per lag: the
+    same numbers as one spline each)"""
+    acc = np.zeros((len(sums_list), len(vs))); cnt = np.zeros(len(vs))
+    for lag, (D, _, _, _, ok) in sums_list[0].items():
+        if ok.sum() < 4: continue
+        C = np.stack([np.where(ok, s[lag][1] / np.sqrt(np.maximum(s[lag][2] * s[lag][3], 1e-30)), 0.0) for s in sums_list]); Dk = D[ok]
+        f = CubicSpline(Dk, C[:, ok].T); q = vs * lag; good = (q >= Dk[0]) & (q <= Dk[-1])
+        acc[:, good] += f(q[good]).T; cnt[good] += 1
+    return np.where(cnt > 0, acc / np.maximum(cnt, 1), -1.0), cnt
+
+
+def _peak(S, cnt, vs, step, around=None):
+    """estimate's speed from an S curve: (v, k) or (nan, -1)"""
+    m = cnt > 0
+    if around is not None: m &= (vs >= around[0]) & (vs <= around[1])
+    if not m.any(): return np.nan
+    Sm = np.where(m, S, -np.inf); k = int(np.argmax(Sm)); v = vs[k]
+    if 0 < k < len(vs) - 1 and m[k - 1] and m[k + 1]:
+        a, b, c = S[k - 1], S[k], S[k + 1]; den = a - 2 * b + c
+        if den < 0: v = vs[k] + 0.5 * (a - c) / den * step
+    return float(v)
+
+
 def bootstrap(prod, block, vmax=10.0, n_boot=200, seed=0, around=None):
-    """Speed over resampled time blocks: (standard error, 2.5 %, 97.5 %, number of blocks)."""
+    """Speed over resampled time blocks: (standard error, 2.5 %, 97.5 %, number of blocks). The resamples' S curves
+    are made together (_curves); each resample's speed is estimate's."""
     Bk = blocks(prod, block); nb = min(len(x[1]) for x in Bk.values()) if Bk else 0
     if nb < 4: return np.nan, np.nan, np.nan, nb
-    rng = np.random.default_rng(seed); vv = []
+    rng = np.random.default_rng(seed); step = 0.05; vs = np.arange(-vmax, vmax + 1e-9, step); sums = []
     for _ in range(n_boot):
         w = np.bincount(rng.integers(0, nb, nb), minlength=nb).astype(float)
-        sums = {lag: (D, w @ num[:nb], w @ ea[:nb], w @ eb[:nb], ok) for lag, (D, num, ea, eb, ok) in Bk.items()}
-        vv.append(estimate(sums, vmax, around=around)[0])
-    vv = np.array(vv); vv = vv[np.isfinite(vv)]
+        sums.append({lag: (D, w @ num[:nb], w @ ea[:nb], w @ eb[:nb], ok) for lag, (D, num, ea, eb, ok) in Bk.items()})
+    S, cnt = _curves(sums, vs)
+    vv = np.array([_peak(Si, cnt, vs, step, around) for Si in S]); vv = vv[np.isfinite(vv)]
     if len(vv) < 10: return np.nan, np.nan, np.nan, nb
     return float(vv.std(ddof=1)), float(np.percentile(vv, 2.5)), float(np.percentile(vv, 97.5)), nb
 

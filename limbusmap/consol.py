@@ -279,7 +279,15 @@ def prune_spurs(nodes, edges, D, fd, p=P, gone=None):
     """Remove terminal branches that are no longer than the footprint is wide at their root (skeleton spurs), again and
     again until none is left. Branches ending at the field boundary are kept. gone: a list that gets the path of every
     spur removed."""
-    removed = 0
+    removed = 0; lengths = {}; at = {}
+    def length(e):                                                    # the same path, the same length: kept between passes
+        k = (e["path"].shape, e["path"].tobytes())
+        if k not in lengths: lengths[k] = SG.length(e["path"])
+        return lengths[k]
+    def read(img, name, n):                                           # a map at a node's position, kept between passes
+        k = (name, np.asarray(nodes[n]["xy"], float).tobytes())
+        if k not in at: at[k] = float(sample(img, nodes[n]["xy"][None])[0])
+        return at[k]
     while True:
         deg = SG.degrees(nodes, edges); drop = None
         cand = []
@@ -288,9 +296,9 @@ def prune_spurs(nodes, edges, D, fd, p=P, gone=None):
             if e["u"] == e["v"]: continue
             if (du == 1) == (dv == 1): continue                       # both free (isolated piece) or none
             tip, root = (e["u"], e["v"]) if du == 1 else (e["v"], e["u"])
-            L = SG.length(e["path"])
-            rr = float(sample(D, nodes[root]["xy"][None])[0])
-            if float(sample(fd, nodes[tip]["xy"][None])[0]) <= p["edge_margin"] and L > rr + 2: continue
+            L = length(e)
+            rr = read(D, "D", root)
+            if read(fd, "fd", tip) <= p["edge_margin"] and L > rr + 2: continue
             if L < p["spur_k"] * rr + p["spur_c"]: cand.append((L, i))
         if not cand: break
         # shortest first, one per pass around each root so that a real fork is not eaten from both sides
@@ -320,6 +328,18 @@ def rasterise(edges, shape):
     return m.astype(bool)
 
 
+def own_mask(e, shape, pad):
+    """ndi.binary_dilation(rasterise([e], shape), iterations=2), made on the edge's bounding box grown by pad px (and
+    clipped to the field) instead of the whole field; returns a function (ya, yb, xa, xb) -> that window of it, for
+    windows within pad - 2 px of the edge's box. The edge's path lies inside the field, so nothing of it is clipped."""
+    pts = np.round(e["path"]).astype(np.int32)
+    x0, y0 = np.maximum(pts.min(0) - pad, 0); x1, y1 = np.minimum(pts.max(0) + pad + 1, (shape[1], shape[0]))
+    m = np.zeros((y1 - y0, x1 - x0), np.uint8)
+    cv2.polylines(m, [(pts - (x0, y0)).astype(np.int32).reshape(-1, 1, 2)], False, 1, 1)
+    m = ndi.binary_dilation(m.astype(bool), iterations=2)
+    return lambda ya, yb, xa, xb: m[ya - y0:yb - y0, xa - x0:xb - x0]
+
+
 def extend_free_ends(nodes, edges, fp, ev, valid, D, fd, p=P):
     """Each free end inside the field looks ahead for the vessel it belongs to: the cheapest path through the line
     evidence to another part of the footprint, or to the field boundary, inside a forward cone. Its own branch is not a target, the path must
@@ -334,7 +354,7 @@ def extend_free_ends(nodes, edges, fp, ev, valid, D, fd, p=P):
     H, W = fp.shape
     for e in edges:
         if e["u"] == e["v"]: continue
-        ownfull = ndi.binary_dilation(rasterise([e], fp.shape), iterations=2)
+        own_box = None
         for tip, sgn in ((e["u"], 1), (e["v"], -1)):
             if deg[tip] != 1: continue
             xy = nodes[tip]["xy"]
@@ -351,7 +371,9 @@ def extend_free_ends(nodes, edges, fp, ev, valid, D, fd, p=P):
             c = cost[ya:yb, xa:xb].copy()
             c[(~ahead) & (dist > 2.5)] = 1e3
             # the tip's own blob: footprint connected to the branch within its width
-            own = ownfull[ya:yb, xa:xb] | (ndi.binary_dilation(ownfull[ya:yb, xa:xb], iterations=int(np.ceil(sample(D, path[:1])[0])) + 2) & (dist < sample(D, path[:1])[0] + 3))
+            if own_box is None: own_box = own_mask(e, fp.shape, R + 3)
+            ownw = own_box(ya, yb, xa, xb)
+            own = ownw | (ndi.binary_dilation(ownw, iterations=int(np.ceil(sample(D, path[:1])[0])) + 2) & (dist < sample(D, path[:1])[0] + 3))
             tgt = fp[ya:yb, xa:xb] & ~own & ahead & (dist <= R)
             # the field boundary is a legitimate end too: a vessel that fades a few px short of it has left the field
             tgt |= (fd[ya:yb, xa:xb] <= 1.5) & valid[ya:yb, xa:xb] & ahead & (dist <= R)
@@ -372,21 +394,53 @@ def extend_free_ends(nodes, edges, fp, ev, valid, D, fd, p=P):
     return add, nb
 
 
-def loop_perimeters(nodes, edges):
+def loop_perimeters(nodes, edges, limit=np.inf, only=None):
     """For every edge: the perimeter of the smallest loop it closes (its own length plus the shortest other way
-    between its two ends), or inf if it closes none."""
+    between its two ends), or inf if it closes none. A loop longer than `limit` is reported as inf too: the search
+    for the other way stops there. only: indices of the edges to do (the others are None)."""
     import networkx as nx
     L = [SG.length(e["path"]) for e in edges]
     G = nx.MultiGraph()
     for i, e in enumerate(edges): G.add_edge(e["u"], e["v"], key=i, w=L[i])
-    out = []
-    for i, e in enumerate(edges):
-        if e["u"] == e["v"]: out.append(L[i]); continue
+    out = [None] * len(edges)
+    for i in (range(len(edges)) if only is None else only):
+        e = edges[i]
+        if e["u"] == e["v"]: out[i] = L[i]; continue
+        cut = limit - L[i] + 1e-6 if np.isfinite(limit) else None
+        if cut is not None and cut < 0: out[i] = np.inf; continue
         G.remove_edge(e["u"], e["v"], key=i)
-        try: alt = nx.shortest_path_length(G, e["u"], e["v"], weight="w")
+        try: alt = nx.single_source_dijkstra(G, e["u"], target=e["v"], cutoff=cut, weight="w")[0]
         except (nx.NetworkXNoPath, nx.NodeNotFound): alt = np.inf
-        G.add_edge(e["u"], e["v"], key=i, w=L[i]); out.append(L[i] + alt)
+        G.add_edge(e["u"], e["v"], key=i, w=L[i]); out[i] = L[i] + alt
     return out
+
+
+class LoopPerimeters:
+    """loop_perimeters(nodes, edges, limit) over a network that changes a little at a time (consolidate removes one
+    edge, then joins the edges at nodes left with two). An edge's answer is kept while its path is the same and no
+    edge that came or went since passes within `limit` of its first end: the search for the other way round never
+    leaves that disc (a path is at least as long as the straight line), and Dijkstra's distance is the least sum over
+    the paths it reaches, whatever order it visits them in, so the kept answer is the one a new search would give."""
+
+    def __init__(self, limit):
+        self.limit = float(limit); self.known = {}; self.paths = {}
+
+    def __call__(self, nodes, edges):
+        from collections import Counter
+        keys = [(e["path"].shape, e["path"].tobytes()) for e in edges]; cur = dict(zip(keys, (e["path"] for e in edges))); n = Counter(keys)
+        changed = [self.paths[k][0] for k in self.paths if self.paths[k][1] != n[k]] + [cur[k] for k in cur if k not in self.paths]   # an edge whose twin went counts
+        if changed and self.known:
+            from scipy.spatial import cKDTree
+            kept = [k for k in self.known if k in cur]
+            if kept:
+                d, _ = cKDTree(np.vstack(changed)).query(np.array([cur[k][0] for k in kept], float), distance_upper_bound=self.limit + 2.0)
+                self.known = {k: self.known[k] for k, dk in zip(kept, d) if not np.isfinite(dk)}
+            else: self.known = {}
+        todo = [i for i, k in enumerate(keys) if k not in self.known]
+        per = loop_perimeters(nodes, edges, self.limit, only=todo)
+        for i in todo: self.known[keys[i]] = per[i]
+        self.paths = {k: (cur[k], n[k]) for k in cur}
+        return [self.known[k] for k in keys]
 
 
 def consolidate(nodes, edges, ev, D, fd, p=P, log=None):
@@ -397,15 +451,20 @@ def consolidate(nodes, edges, ev, D, fd, p=P, log=None):
     prices its removal saves (itself, its free ends, the loop it closes). A branch with a free end must also be longer
     than end_min_len beyond the footprint radius at its root. The most favourable removal goes first; the search
     repeats because a removal changes the degrees of its neighbours."""
-    removed = []
+    removed = []; terms = {}; perimeters = LoopPerimeters(p["loop_free"])
+
+    def edge_terms(e):                                  # what an edge's own pixels say: the same until its path changes
+        k = (e["path"].shape, e["path"].tobytes())
+        if k not in terms:
+            wp = sample(ev["w"], resample(e["path"], 1.0))
+            terms[k] = (float((wp - p["e0"]).sum()), float(np.median(wp)) >= p["w_strong"], SG.length(e["path"]))
+        return terms[k]
     while True:
-        deg = SG.degrees(nodes, edges); per = loop_perimeters(nodes, edges)
+        # a loop of loop_free px or more costs nothing: the search for the other way round stops there
+        deg = SG.degrees(nodes, edges); per = perimeters(nodes, edges)
         best = None
         for i, e in enumerate(edges):
-            path = resample(e["path"], 1.0)
-            wp = sample(ev["w"], path)
-            S = float((wp - p["e0"]).sum())
-            strong = float(np.median(wp)) >= p["w_strong"]
+            S, strong, Le = edge_terms(e)
             free = [n for n in {e["u"], e["v"]} if deg[n] == 1 and sample(fd, nodes[n]["xy"][None])[0] > p["edge_margin"]]
             # a small loop is charged in full, a mesh of ordinary size not at all
             loop = float(np.clip((p["loop_free"] - per[i]) / (p["loop_free"] - p["loop_full"]), 0, 1))
@@ -414,7 +473,7 @@ def consolidate(nodes, edges, ev, D, fd, p=P, log=None):
             if free:
                 root = [n for n in (e["u"], e["v"]) if n not in free]
                 rr = float(sample(D, nodes[root[0]]["xy"][None])[0]) if root else 0.0
-                if SG.length(e["path"]) - rr < p["end_min_len"] * len(free): dE = min(dE, -1e-3 - 1.0 / (1.0 + max(S, 0)))
+                if Le - rr < p["end_min_len"] * len(free): dE = min(dE, -1e-3 - 1.0 / (1.0 + max(S, 0)))
             if dE < 0 and (best is None or dE < best[0]): best = (dE, i, S, len(free), loop)
         if best is None: break
         removed.append(dict(path=edges[best[1]]["path"], S=best[2], free=best[3], loop=best[4]))
@@ -497,6 +556,40 @@ def cyl_profiles(psf, rs, xs):
     return _PROF[key]
 
 
+def _profile_lsq(W, Wp, tot, xs, Tt):
+    """The weighted least-squares fit of every profile n (rows of Wp, weights W) by a * template + b + c * x, for every
+    template of Tt (R, O, X): the weighted residual sum of squares (inf where a <= 0) and a, both (R, O, N).
+
+    The arithmetic is that of one fit at a time (normal equations G = einsum("nx,xi,xj->nij", W, A, A) + 1e-8 I with
+    A = [template, 1, x], B = Wp @ A, np.linalg.solve), to the last bit: many of these systems are nearly singular (a
+    wide template is nearly a constant over the window), and there which candidate wins is decided by rounding. What
+    makes it fast: the weights are 0 or 1 (pixels of other vessels, a window), so G depends on a profile only through
+    its row of weights, of which a path has few distinct ones; G is summed once per distinct row and template, in the
+    order einsum sums (along x, one term after the other); B and the solves are done for all templates in one call."""
+    R, O, X = Tt.shape; N = W.shape[0]; K = R * O; Tf = Tt.reshape(K, X)
+    rows, inv = np.unique(W, axis=0, return_inverse=True); inv = inv.reshape(-1); U = len(rows)
+    ones = np.ones(X); G = np.empty((K, U, 3, 3))
+    # the entries of the template column: (w * t) * a_j for every distinct row and template, C-ordered (X, U, K) and
+    # summed along x term by term (a reduction over the outer axis of a C-ordered array adds one x after the other,
+    # as einsum does); the products are those of einsum because w is 0 or 1
+    wt = np.multiply(np.ascontiguousarray(rows.T)[:, :, None], np.ascontiguousarray(Tf.T)[:, None, :], order="C")
+    G[:, :, 0, 1] = G[:, :, 1, 0] = np.add.reduce(wt, axis=0).T
+    G[:, :, 0, 0] = np.add.reduce(np.multiply(wt, np.ascontiguousarray(Tf.T)[:, None, :], order="C"), axis=0).T
+    G[:, :, 0, 2] = G[:, :, 2, 0] = np.add.reduce(np.multiply(wt, xs[:, None, None], order="C"), axis=0).T
+    # the background block: sums of whole numbers (w, w x, w x^2 with integer x), exact in any order
+    G[:, :, 1, 1] = rows.sum(1)[None]; G[:, :, 1, 2] = G[:, :, 2, 1] = (rows @ xs)[None]; G[:, :, 2, 2] = (rows @ (xs * xs))[None]
+    G[:, :, [0, 1, 2], [0, 1, 2]] += 1e-8
+    A = np.stack([Tf, np.broadcast_to(ones, (K, X)), np.broadcast_to(xs, (K, X))], axis=2)    # (K, X, 3)
+    Rk = np.empty((K, N)); Ck = np.empty((K, N))
+    step = max(1, int(2e5 // max(N, 1)))                              # templates per batch: about 15 MB of systems
+    for k0 in range(0, K, step):
+        k1 = min(K, k0 + step); B = np.matmul(Wp[None], A[k0:k1])                             # (k, N, 3)
+        coef = np.linalg.solve(G[k0:k1][:, inv], B[..., None])[..., 0]
+        res = tot - (coef * B).sum(-1)
+        Rk[k0:k1] = np.where(coef[..., 0] > 0, res, np.inf); Ck[k0:k1] = coef[..., 0]
+    return Rk.reshape(R, O, N), Ck.reshape(R, O, N)
+
+
 def profile_fit(od, q, r0, other, p=P, win=7, blur=None):
     """Centre offset and radius along the path q from the cross-section of the mean OD. At each sample the profile
     (averaged over `win` px along the vessel) is fitted by a cylinder chord blurred by the PSF plus a linear background,
@@ -509,33 +602,29 @@ def profile_fit(od, q, r0, other, p=P, win=7, blur=None):
     X = q[:, None, 0] + xs[None] * n[:, None, 0]; Y = q[:, None, 1] + xs[None] * n[:, None, 1]
     prof = ndi.map_coordinates(od, [Y, X], order=1, mode="nearest")
     prof = ndi.uniform_filter1d(prof, win, axis=0, mode="nearest")
-    W = 1.0 - ndi.map_coordinates(other.astype(np.float32), [Y, X], order=0, mode="constant", cval=0.0)
+    W = 1.0 - mask_at(other, Y, X)
     W = W * (np.abs(xs)[None] <= 2.5 * np.maximum(r0, 2.0)[:, None] + 6.0)
     rs = np.unique(np.round(np.geomspace(0.5, max(0.9 * half, 4.0), 30), 2))      # the same grid whatever the footprint
     xs_w = np.arange(-half - 8, half + 9.0)
     T = cyl_profiles(p["psf"] if blur is None else blur, rs, xs_w)
     omax = float(np.clip(0.8 * rmed, 1.5, 4.0)); offs = np.linspace(-omax, omax, 9)
     N = len(q); best = np.full(N, np.inf); br = np.full(N, rmed); bo = np.zeros(N); ba = np.zeros(N)
-    ones = np.ones_like(xs); Wp = W * prof; tot = (W * prof * prof).sum(1)
+    Wp = W * prof; tot = (W * prof * prof).sum(1)
     step = offs[1] - offs[0]
-    for ir, r in enumerate(rs):
-        R_ = np.empty((len(offs), N)); C_ = np.empty((len(offs), N))
-        for io, o in enumerate(offs):
-            A = np.column_stack([np.interp(xs - o, xs_w, T[ir]), ones, xs])           # (X, 3)
-            G = np.einsum("nx,xi,xj->nij", W, A, A) + 1e-8 * np.eye(3)[None]
-            B = Wp @ A                                                                 # (N, 3)
-            coef = np.linalg.solve(G, B[:, :, None])[:, :, 0]
-            res = tot - (coef * B).sum(1)                                              # weighted residual sum of squares
-            R_[io] = np.where(coef[:, 0] > 0, res, np.inf); C_[io] = coef[:, 0]
-        j = np.argmin(R_, 0); rmin = R_[j, np.arange(N)]
-        m = rmin < best
-        if m.any():
-            # the offset between grid steps: vertex of the parabola through the best offset and its two neighbours
-            jm = np.clip(j, 1, len(offs) - 2); a_, b_, c_ = R_[jm - 1, np.arange(N)], R_[jm, np.arange(N)], R_[jm + 1, np.arange(N)]
-            with np.errstate(all="ignore"):
-                den = a_ - 2 * b_ + c_; ok_ = np.isfinite(den) & (den > 1e-12) & (j == jm)
-                sub = np.where(ok_, 0.5 * (a_ - c_) / np.where(ok_, den, 1.0), 0.0)
-            best[m] = rmin[m]; br[m] = r; bo[m] = (offs[j] + np.clip(sub, -0.5, 0.5) * step)[m]; ba[m] = C_[j, np.arange(N)][m]
+    R_all, C_all = _profile_lsq(W, Wp, tot, xs, np.stack([np.interp(xs[None] - offs[:, None], xs_w, T[ir]) for ir in range(len(rs))]))
+    # every radius at once: its best offset, and the offset between grid steps (vertex of the parabola through the best
+    # offset and its two neighbours) ...
+    take = lambda a, i: np.take_along_axis(a, i[:, None], 1)[:, 0]
+    j = np.argmin(R_all, 1); rmin = take(R_all, j)                                    # (radii, N)
+    jm = np.clip(j, 1, len(offs) - 2); a_, b_, c_ = take(R_all, jm - 1), take(R_all, jm), take(R_all, jm + 1)
+    with np.errstate(all="ignore"):
+        den = a_ - 2 * b_ + c_; ok_ = np.isfinite(den) & (den > 1e-12) & (j == jm)
+        sub = np.where(ok_, 0.5 * (a_ - c_) / np.where(ok_, den, 1.0), 0.0)
+    # ... then the first radius with the smallest residual: what a pass over the radii in order keeps when it takes
+    # only a strictly smaller residual (a NaN is never taken)
+    key = np.where(np.isnan(rmin), np.inf, rmin); w = np.argmin(key, 0); cols = np.arange(N); m = key[w, cols] < np.inf
+    best[m] = rmin[w, cols][m]; br[m] = rs[w][m]; bo[m] = (offs[j[w, cols]] + np.clip(sub[w, cols], -0.5, 0.5) * step)[m]
+    ba[m] = C_all[w, j[w, cols], cols][m]
     return bo, br, ba, best
 
 
@@ -551,7 +640,7 @@ def symmetry_offsets(od, q, r0, other, max_shift=3.0):
     prof = ndi.gaussian_filter1d(prof, 2.0, axis=0, mode="nearest")
     k = 8; lo = np.median(prof[:, :k], 1); hi = np.median(prof[:, -k:], 1)
     w = np.clip(prof - (lo[:, None] + (hi - lo)[:, None] * ((t - t[0]) / (t[-1] - t[0]))[None]), 0, None)
-    w = w * (1.0 - ndi.map_coordinates(other.astype(np.float32), [Y, X], order=0, mode="constant", cval=0.0))
+    w = w * (1.0 - mask_at(other, Y, X))
     i0 = len(t) // 2; cs = np.arange(-int(max_shift / 0.25), int(max_shift / 0.25) + 1); taus = np.arange(0, int(round((rmed + 2.0) / 0.25)) + 1)
     taus = taus[(i0 + cs.max() + taus < len(t)) & (i0 + cs.min() - taus >= 0)]
     S = np.stack([(w[:, i0 + c + taus] * w[:, i0 + c - taus]).sum(1) for c in cs], 1)
@@ -574,6 +663,28 @@ def refine_axis(od, q, r0, other, rmed, p=P):
         if len(q2) != len(q): r0 = np.interp(np.linspace(0, 1, len(q2)), np.linspace(0, 1, len(q)), r0)
         q = q2
     return q, r0
+
+
+class OtherVessels:
+    """The footprint pixels of every piece but piece k (own: owner_map), as a mask that is only read where it is
+    sampled. A full-field mask per piece costs a field's worth of memory and time each time it is made: pieces x field
+    bytes, 3.7 GB on a 2.8-megapixel field with 1340 pieces."""
+    def __init__(self, own, k): self.own, self.k = own, k
+
+    def window(self, y0, y1, x0, x1):
+        o = self.own[y0:y1, x0:x1]; return ((o >= 0) & (o != self.k)).astype(np.float32)
+
+
+def mask_at(mask, Y, X):
+    """ndi.map_coordinates(mask, [Y, X], order=0, mode="constant", cval=0) for a bool array or OtherVessels, read on
+    the samples' bounding box (2 px of margin; where the box meets the field's edge it is the field's edge, so every
+    sample reads what it reads on the whole field)."""
+    H, W = mask.own.shape if isinstance(mask, OtherVessels) else mask.shape
+    y0 = max(int(np.floor(Y.min())) - 2, 0); y1 = min(int(np.ceil(Y.max())) + 3, H)
+    x0 = max(int(np.floor(X.min())) - 2, 0); x1 = min(int(np.ceil(X.max())) + 3, W)
+    if y1 <= y0 or x1 <= x0: return np.zeros(Y.shape, np.float32)
+    win = mask.window(y0, y1, x0, x1) if isinstance(mask, OtherVessels) else mask[y0:y1, x0:x1].astype(np.float32)
+    return ndi.map_coordinates(win, [Y - y0, X - x0], order=0, mode="constant", cval=0.0)
 
 
 def owner_map(edges, fp):
@@ -599,7 +710,7 @@ def fit_geometry(nodes, edges, od, D, fp, valid, p=P, log=None):
     own = owner_map(edges, fp); pre = []
     for k, e in enumerate(edges):
         rmed = float(np.median(sample(D, resample(e["path"], 2.0))))
-        q = smooth_path(e["path"], max(p["smooth"], 0.8 * rmed)); other = (own >= 0) & (own != k)
+        q = smooth_path(e["path"], max(p["smooth"], 0.8 * rmed)); other = OtherVessels(own, k)
         rfp = np.maximum(sample(D, q), 0.7)
         if p["axis_iters"]: q, rfp = refine_axis(od, q, rfp, other, rmed, p)
         pre.append((rmed, q, rfp, other))
@@ -652,14 +763,15 @@ def fit_geometry(nodes, edges, od, D, fp, valid, p=P, log=None):
 
 
 # ------------------------------------------------------------------ the whole fit
-def fit(od, vz, valid, p=None, debug=False, rec=None):
+def fit(od, vz, valid, p=None, debug=False, rec=None, ev=None):
     """rec: None, or a callable rec(stage, **data) handed what each stage made (evidence, footprint, skeleton, pruned,
-    extended, merged, priced, geometry), for a record of the steps"""
+    extended, merged, priced, geometry), for a record of the steps. ev: evidence(od, vz, valid, p) when it is at hand
+    already (it is not changed here)"""
     p = dict(P, **(p or {}))
     log = {}
     valid = np.asarray(valid, bool)
     kw = {} if rec is None else dict(rec=rec)
-    ev = evidence(od, vz, valid, p)
+    if ev is None: ev = evidence(od, vz, valid, p)
     log["motion_z99"] = ev["motion_z99"]
     if rec is not None: rec("evidence", ev=ev, valid=valid, p=p)
     fp = footprint(ev, vz, valid, p, log, **kw)

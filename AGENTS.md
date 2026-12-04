@@ -13,8 +13,11 @@ This file is the project's committed home for project-intrinsic agent knowledge:
 - Session vessel map: `python -m limbusmap SESSION_DIR` (limbusmap/README.md) runs each burst step by step in
   subprocesses under memory caps (`limbusmap/burst.py`) and imports `notebooks/foundation.py` headless with three
   textual edits (`limbusmap/foundation_headless.py`): renaming `SHOW_PREVIEWS`, `SHOW_ANNOTATION` or `workers` there
-  breaks it. marimo builds cells from `inspect` source, so edited notebook source only takes effect through the line
-  cache (as `foundation_headless.load` does); `marimo export script` turns `mo.stop` into a crash.
+  breaks it, and `load(needs=...)` disables every cell the names in `limbusmap/patch.py`'s `NEEDS` do not depend on
+  (a patch reads only those). marimo builds cells from `inspect` source, so edited notebook source only takes effect
+  through the line cache (as `foundation_headless.load` does); `marimo export script` turns `mo.stop` into a crash.
+  Speed changes there are checked byte for byte against a HEAD copy (`git archive`) run on the same inputs at the same
+  thread count: the profile fit's 3x3 systems are near-singular, so any reordered sum moves radii by pixels.
   `python -m pytest limbusmap/tests` (the synthetic-session test takes ~10 min once, then reuses `_work/`).
 - Recorder Map tab and patient sessions: `maptab.py` runs limbusmap only as a subprocess (lowest priority, suspended
   while the camera captures) and shows only files limbusmap writes; a number the GUI needs goes into limbusmap's

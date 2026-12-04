@@ -1,10 +1,12 @@
 """One burst, end to end, each step in its own process under a memory cap and a time limit:
 
-    scan      every frame read once: sharpness per block, eye motion, brightness            -> scan.npz
+    scan      every frame read once: sharpness per block, eye motion, brightness; a recording that reads slowly is
+              also copied to local disk for the raw step                                     -> scan.npz (frames.npy until raw)
     plan      the in-focus span (up to 20 s), the reference frame, tiles and chunks          -> plan.json
-    raw       the span's raw frames as one array on local disk                               -> raw.npy (removed at the end)
+    raw       the span's raw frames as one array on local disk (from the scan's copy if any) -> raw.npy (removed at the end)
     patches   each tile x chunk through the repository's preprocessing (notebooks/foundation.py: glint gating,
-              stabilisation with cubic resampling), two at a time                            -> patches/ (removed at the end)
+              stabilisation with cubic resampling), three at a time, each slot's patches in one process
+                                                                                             -> patches/ (removed at the end)
     merge     the patches into one field: mean optical density, residual-variance map, residual video
                                                                                              -> field/, merge.json
     steps     (keep_steps) the preprocessing's intermediate fields for a look: raw and stabilised frame, gating
@@ -84,18 +86,21 @@ def process(burst_dir, d, video=False, keep=False, upto="stats", log_fn=print, k
         t = time.time(); r = fn(); times[step] = round(time.time() - t, 1); return r
     J = lambda f: json.load(open(os.path.join(d, f))) if os.path.exists(os.path.join(d, f)) else {}
 
-    if not os.path.exists(f"{d}/scan.npz"): timed("scan", lambda: run("scan", [burst_dir, f"{d}/scan.npz"], log, threads=2, cap_gb=2.0, timeout_s=1800))
+    have_field = os.path.exists(f"{d}/field/maps.npz")
+    keep_frames = "raw" in todo and not have_field and not os.path.exists(f"{d}/raw.npy")      # the scan keeps a local copy of the frames for the raw step
+    if not os.path.exists(f"{d}/scan.npz"): timed("scan", lambda: run("scan", [burst_dir, f"{d}/scan.npz"] + ([f"{d}/frames.npy"] if keep_frames else []), log, threads=3, cap_gb=2.0, timeout_s=1800, extra_env=dict(SCAN_THREADS="3")))
     if not os.path.exists(f"{d}/scan.npz"): return dict(name=name, ok=False, why="the frames could not be read (scan failed; see log.txt)", t_s=time.time() - t0)
     if not os.path.exists(f"{d}/plan.json"): run("plan", [f"{d}/scan.npz", f"{d}/plan.json"], log, threads=1, cap_gb=1.0, timeout_s=300)
     plan = J("plan.json")
-    if not plan.get("ok"): return dict(name=name, ok=False, why="not processed: " + str(plan.get("why", "no plan")), t_s=time.time() - t0, plan=plan)
+    if not plan.get("ok"):
+        _rm(f"{d}/frames.npy"); return dict(name=name, ok=False, why="not processed: " + str(plan.get("why", "no plan")), t_s=time.time() - t0, plan=plan)
     s0, s1 = plan["span"]
     log_fn(f"  {name}: span {s0}-{s1} ({plan['span_s']:.1f} s at {plan['fps']:.0f} fps), {len(plan['tiles'])} tiles x {len(plan['chunks'])} chunks, "
            f"{100 * plan['sharp_share']:.0f}% of the span in focus")
 
-    have_field = os.path.exists(f"{d}/field/maps.npz")
     if "raw" in todo and not have_field and not os.path.exists(f"{d}/raw.npy"):
-        timed("raw", lambda: run("cache_raw", [burst_dir, s0, s1, f"{d}/raw.npy"], log, threads=1, cap_gb=1.0, timeout_s=1800))
+        timed("raw", lambda: run("cache_raw", [burst_dir, s0, s1, f"{d}/raw.npy", f"{d}/frames.npy"], log, threads=1, cap_gb=1.0, timeout_s=1800))
+    _rm(f"{d}/frames.npy")
 
     def patches():
         jobs = []
@@ -103,11 +108,19 @@ def process(burst_dir, d, video=False, keep=False, upto="stats", log_fn=print, k
             for ti, tile in enumerate(plan["tiles"]):
                 pd = f"{d}/patches/c{ci}_t{ti:02d}"
                 if not os.path.exists(pd + "/meta.json"): jobs.append([f"{d}/raw.npy", ",".join(str(v) for v in tile), f"{c0 - s0},{c1 - s0}", plan["fps"], pd])
-        nslot = max(1, THREADS // 3); big = []                   # a patch of 400 frames takes up to 2.2 GB: two at a time
+        # slots of two threads; each slot runs its patches one after the other in one process (the notebook is read and
+        # its packages imported once per slot). A patch of 400 frames takes up to about 1.5 GB.
+        nslot = max(1, min(THREADS // 2, len(jobs))); big = []
 
         def work(k):
-            for j in jobs[k::nslot]:
-                if run("patch", j, log, threads=2, cores=_cores(3 * k, 3), cap_gb=2.8, timeout_s=900, extra_env=dict(FND_WORKERS="2")) == "memory": big.append(j)
+            todo = jobs[k::nslot]
+            while todo:
+                rc = run("patch", [a for j in todo for a in j], log, threads=2, cores=_cores(2 * k, 2), cap_gb=2.8, timeout_s=900 * len(todo), extra_env=dict(FND_WORKERS="2"))
+                left = [j for j in todo if not os.path.exists(j[-1] + "/meta.json")]
+                if not left: return
+                j = left[0]; todo = left[1:]                          # the patch it was on when it stopped; the rest go on
+                if rc == "memory": big.append(j)
+                else: _rm(j[-1])                                      # stopped at the time limit or crashed: left out (log.txt says why), tried again by a later run
         with ThreadPoolExecutor(nslot) as ex: list(ex.map(work, range(nslot)))
         for j in big:                                            # a tile with many fixations can need more: once more, alone
             _rm(j[-1])
@@ -116,7 +129,7 @@ def process(burst_dir, d, video=False, keep=False, upto="stats", log_fn=print, k
 
     def merge():
         for f in ("fit", "fit.json", "merge.json", "stats"): _rm(f"{d}/{f}")      # a new field: the fit made on the old one goes
-        run("tiles", [d], log, threads=4, cap_gb=4.0, timeout_s=1800)
+        run("tiles", [d] + ([] if video or keep or keep_steps else ["--no-display"]), log, threads=4, cap_gb=4.0, timeout_s=1800)
         return J("merge.json") or dict(ok=False, patches=0)
 
     score = lambda m: m.get("valid_px", 0) * m.get("frames_fitted", 0)
