@@ -90,3 +90,32 @@ def burst_output(d, burst_dir, pre=True):
         raw_inputs(d, burst_dir)
         ST.write_pre(d, burst_dir)
     return F, R, V
+
+
+def learned_output(d, F, R, V, mode="learned-lifelike"):
+    """a learned annotator's results beside the folder's own (annotate.py's files and steps), made without torch or
+    weights: the fixture's network stands in for the tracker's, with stand-in learned diameters, heat maps and one
+    provisional heat-map junction"""
+    import pickle, copy
+    from limbusmap import annotators as AN, steps as ST
+    od_dir = AN.out_dir(d, mode); os.makedirs(os.path.join(od_dir, "fit"), exist_ok=True)
+    R = copy.deepcopy(R); V = copy.deepcopy(V)
+    for v in V:
+        v["d_learned_raw_um"] = 0.9 * v["d_um"] if np.isfinite(v["d_um"]) else 12.0; v["d_learned_col_um"] = 0.8 * v["d_learned_raw_um"]
+        v["d_learned_um"] = v["d_learned_raw_um"] if np.isfinite(v["d_um"]) and v["d_um"] < AN.LEARNED_D_MAX_UM else float("nan")
+    for j in R["junctions"]: j["heat"], j["heat_confirmed"] = 0.7, True
+    R["provisional"] = dict(source="dense_lf.pt", rule="stand-in", junctions=[dict(p=np.array([100.0, 80.0]), heat=0.8)],
+                            confirmed=len(R["junctions"]), network_junctions=len(R["junctions"]))
+    pickle.dump(R, open(os.path.join(od_dir, "fit", "resolved.pkl"), "wb")); pickle.dump(V, open(os.path.join(od_dir, "fit", "vessels.pkl"), "wb"))
+    ST.write_network(od_dir, R, V, FPS, (H, W), annotator=mode)
+    yy, xx = np.mgrid[0:H, 0:W]; q = np.stack([np.zeros((H, W)), np.exp(-((xx - 100) ** 2 + (yy - 80) ** 2) / 20.0), np.exp(-((xx - 207) ** 2 + (yy - 100) ** 2) / 20.0)]).astype(np.float32)
+    D = dict(lumen={v["id"]: v["d_learned_raw_um"] for v in V}, column={}, queries=len(V), views=2)
+    rec = ST.Recorder(d, annotator=mode)
+    seeds = [dict(p=np.asarray(v["path"][len(v["path"]) // 2], float)) for v in V]
+    paths = {k: os.path.join("models", f) for k, f in AN.MODES[mode]["models"].items()}
+    rec.learned(mode, R, D, q, paths, seeds, dict(seed_every=10.0, tau_go=0.5, cone=60.0, d_ref=60.0))
+    rec.speed(V, FPS, {"direction confidence above": 0.05})
+    rec.save()
+    json.dump(dict(name=os.path.basename(d), ok=True, annotator=mode, fps=FPS, vessels=len(V), steps=True), open(os.path.join(od_dir, "fit.json"), "w"))
+    stats(od_dir, V)
+    return R, V

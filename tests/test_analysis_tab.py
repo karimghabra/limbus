@@ -81,10 +81,11 @@ class Queue(QtCore.QObject):
 
     def __init__(self):
         super().__init__()
-        self.env, self.folder, self.asked, self.cancelled = None, None, [], []
+        self.env, self.folder, self.asked, self.cancelled, self.annotators = None, None, [], [], []
 
-    def request_bursts(self, folder, names, redo=False):
+    def request_bursts(self, folder, names, redo=False, annotators=()):
         self.asked.append((folder, list(names), redo))
+        self.annotators.append(list(annotators))
 
     def cancel_bursts(self, folder, name):
         self.cancelled.append((folder, name))
@@ -235,6 +236,69 @@ def test_the_diameter_class_follows_where_the_diameter_comes_from(tmp_path):
                                              "1,20.0,unresolved,False,,\n2,25.0,unresolved,False,,\n")
     net = analysistab.BurstNetwork(str(d))
     assert [v["d_class"] for v in net.vessels][:2] == ["unresolved", "unresolved"]
+
+
+def test_the_annotator_choice_shows_each_annotator_side_by_side(app, tmp_path, monkeypatch):
+    """a burst annotated by the non-learning pipeline and by a learned annotator (limbusmap/annotators.py): the
+    choice switches between their steps and networks at the same place; a learned network shows its learned
+    diameter and its provisional heat-map junctions; an annotator a burst lacks says why"""
+    rec = tmp_path / "rec"
+    out = rec / "limbusmap" / "bursts" / "x"
+    F, R, V = SF.burst_output(str(out), str(rec / "burst_x"))
+    SF.learned_output(str(out), F, R, V, "learned-lifelike")
+    from limbusmap import annotators as AN
+    q = Queue()
+    tab = analysistab.AnalysisTab(Main(str(rec), q))
+    tab.resize(1400, 800)
+    tab.show()
+    tab.refresh()
+    pump(app, 0.2)
+    assert [tab.annotator.itemData(i) for i in range(tab.annotator.count())] == AN.ORDER
+    assert tab.annotator.currentData() == "analytic" and [e["id"] for e in tab.gallery.steps] == ST.IDS
+
+    # zoomed in on the network after the continuity stage, then the learned annotator: its tracked network, same place
+    tab.go(ST.IDS.index("thin"))
+    tab.view.zoom_by(3)
+    tab.view.centerOn(150, 100)
+    pump(app, 0.05)
+    t0, c0, _ = tab.view.state()
+    tab.annotator.setCurrentIndex(AN.ORDER.index("learned-lifelike"))
+    tab._annotator_changed()
+    g = tab.gallery
+    assert g.annotator == "learned-lifelike"
+    assert [e["id"] for e in g.steps] == ST.SHARED + ST.LEARNED_IDS + ["speed"]
+    assert not any(e.get("missing") for e in g.steps if e["id"] in ST.LEARNED_IDS + ["speed"])
+    assert g.steps[tab.index]["id"] == "tracker"
+    t1, c1, _ = tab.view.state()
+    assert abs(t1.m11() - t0.m11()) < 1e-9 and abs(c1.x() - c0.x()) < 1.5 and abs(c1.y() - c0.y()) < 1.5
+    for sid in ST.LEARNED_IDS:
+        e = g.steps[[x["id"] for x in g.steps].index(sid)]
+        tab.go(g.steps.index(e))
+        assert all(f"vec{i}" in tab.items for i in range(len(e["vectors"]))), sid
+        assert all(f"img{i}" in tab.items for i in range(len(e["images"]))), sid
+    tab.go(len(g.steps) - 1)
+    rows = dict(g.network.summary())
+    assert rows["Annotator"] == AN.label("learned-lifelike")
+    assert rows["Learned diameter"].startswith(f"{sum(1 for v in V if v['d_um'] < 30)} vessels under 30")
+    assert "1 added" in rows["Heat-map junctions (provisional)"]
+    layer = g.network.layer("speed")
+    assert any(m["label"] == "heat-map junction (provisional)" for m in layer["marks"])
+    assert not any(m["label"] == "heat-map junction (provisional)" for m in g.network.layer("speed", provisional=False)["marks"])
+    # back to the non-learning pipeline: its own network, no learned extras
+    tab.annotator.setCurrentIndex(0)
+    tab._annotator_changed()
+    assert tab.gallery.annotator == "analytic" and "Annotator" not in dict(tab.gallery.network.summary())
+
+    # an annotator the burst was not annotated by: why, and processing asks for every annotator that can run here
+    monkeypatch.setattr(AN, "available", lambda m, folder=None: m == "learned-initial")
+    monkeypatch.setattr(AN, "missing", lambda m, folder=None: [])
+    tab.annotator.setCurrentIndex(AN.ORDER.index("learned-initial"))
+    tab._annotator_changed()
+    assert tab.gallery.steps == [] and "not been annotated by the Initial learned models" in tab.gallery.why
+    monkeypatch.setattr(QtWidgets.QMessageBox, "question", lambda *a, **k: QtWidgets.QMessageBox.Yes)
+    tab._process_clicked()
+    assert q.asked == [(str(rec), ["x"], True)] and q.annotators == [["learned-initial"]]
+    tab.close()
 
 
 def test_review_finds_vessels_with_limbusmap_by_default(app, recordings, monkeypatch):

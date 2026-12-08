@@ -23,6 +23,11 @@ This file is the project's committed home for project-intrinsic agent knowledge:
   fed by the `rec=` hook in `consol.fit`/`thin.cut`) and `fit/network.json`; a new step goes into `steps.CATALOGUE`
   and its recorder, never recomputed in the GUI. The old segmenters run only with `review/legacy_segmenters` on.
   Fast fixture: `limbusmap/tests/steps_fixture.py`; tests `tests/test_analysis_tab.py`, `--only analysis`.
+- Vessel annotators (`limbusmap/annotators.py`): non-learning default; learned ones run as the separate step
+  `limbusmap.annotate` (inference ports in `limbusmap/learned/`; only that step imports torch, and only when it runs:
+  the app must run without torch) into `bursts/<b>/annotators/<mode>/`, steps in `steps/steps-<mode>.json`. Weights are
+  not in git: `models/README.md`, `LIMBUS_MODELS`. Fitfield's RLIMIT_AS
+  breaks CUDA, so learned inference must stay out of that process. Tests: `limbusmap/tests/test_annotators.py`.
 - `notebooks/foundation.py` §18-§30 explain and run limbusmap's annotation by calling it (`limbusmap/field.py` builds the
   fit's inputs from the notebook); notebooks embedding it pass `defs={"SHOW_ANNOTATION": False}`.
   `python notebooks/tests/test_annotation.py` (~2 min) and `test_foundation.py` cover it.

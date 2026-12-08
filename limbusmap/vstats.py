@@ -1,6 +1,6 @@
 """Vessel statistics of one recording from a pipeline output folder.
 
-    python vstats.py FOLDER [--out DIR] [--name NAME] [--no-figures]
+    python vstats.py FOLDER [--out DIR] [--name NAME] [--no-figures] [--field DIR]
 
 FOLDER holds fit/vessels.pkl, fit/resolved.pkl, field/maps.npz, field/hvp.npy and fit.json (the output of
 play/fit_field.py). Written to DIR (default FOLDER/stats):
@@ -59,7 +59,10 @@ COLUMNS = dict(
     tort_icm="inflection count metric: (inflections + 1) x arc / chord", inflections="number of inflections", turn_rad="total absolute turning angle",
     tort_length_mm="length the tortuosity was computed on (after the trim)",
     generation="junction hops from the widest vessel of its connected network (0 = that vessel)", role="diverging | converging | mixed | unknown: from the flow directions at its junctions",
-    line_contrast="median line contrast of the mean optical density along the path (second derivative across, scale-normalised)")
+    line_contrast="median line contrast of the mean optical density along the path (second derivative across, scale-normalised)",
+    d_learned_um="learned annotators only: the diameter head's lumen diameter (um), given where d_um is under 30 um (beside it, not in its place: d_um, d_class and the flows keep the fitted value); calibrated on synthetic vessels",
+    d_learned_raw_um="learned annotators only: the same for every vessel, also where the fitted width (d_um from 30 um) is kept",
+    d_learned_col_um="learned annotators only: the diameter head's red-cell-column diameter (um), every vessel")
 
 
 # ------------------------------------------------------------------ helpers
@@ -120,6 +123,8 @@ def vessel_rows(V, R, od, valid, Hv, fps, um=UM, name="", sigma_um=SIGMA_UM, spe
         row = dict(recording=name, vessel=vid, pieces=len(v.get("edges", [0])), x_px=float(P[n // 2, 0]), y_px=float(P[n // 2, 1]), touches_border=bool((ends <= 6).any()),
                    d_um=d_um, d_source=src, d_class=cls, d_profile_um=dp, d_iqr_um=float(q3 - q1), d_cv_along=1.4826 * mad / max(dp, 1e-9), d_taper_um_per_mm=taper,
                    line_contrast=line(P))
+        if "d_learned_um" in v:                                  # a learned annotator's extra diameters (annotate.py)
+            row.update(d_learned_um=float(v["d_learned_um"]), d_learned_raw_um=float(v.get("d_learned_raw_um", np.nan)), d_learned_col_um=float(v.get("d_learned_col_um", np.nan)))
         t0 = G.tortuosity(P, um, sigma_um, 0.0); row.update(length_mm=t0["length_mm"], chord_mm=t0["chord_mm"])
         if t0["length_mm"] * 1e3 >= MIN_TORT_UM + 2 * TRIM_UM:
             t = G.tortuosity(P, um, sigma_um, TRIM_UM)
@@ -407,9 +412,11 @@ def analyse(V, R, od, valid, Hv, fps, um=UM, name="", sigma_um=SIGMA_UM, speed=T
     return dict(rows=rows, junctions=J, network=net, pulse=pl, prods=prods)
 
 
-def load_folder(folder):
-    V = pickle.load(open(folder + "/fit/vessels.pkl", "rb")); R = pickle.load(open(folder + "/fit/resolved.pkl", "rb")); m = np.load(folder + "/field/maps.npz")
-    fj = json.load(open(folder + "/fit.json")); hv = folder + "/field/hvp.npy"
+def load_folder(folder, field=None):
+    """field: the folder holding field/ when it is not FOLDER (a learned annotator's results, annotators.py)"""
+    field = field or folder
+    V = pickle.load(open(folder + "/fit/vessels.pkl", "rb")); R = pickle.load(open(folder + "/fit/resolved.pkl", "rb")); m = np.load(field + "/field/maps.npz")
+    fj = json.load(open(folder + "/fit.json")); hv = field + "/field/hvp.npy"
     Hv = np.load(hv, mmap_mode="r").transpose(2, 0, 1) if os.path.exists(hv) else None            # (T, H, W) view of the pixel-major file
     return dict(V=V, R=R, od=m["mean_od"], valid=m["valid"].astype(bool), mean8=m["mean8"] if "mean8" in m.files else None, Hv=Hv, fps=float(fj["fps"]), name=fj.get("name", os.path.basename(folder.rstrip("/"))))
 
@@ -441,7 +448,8 @@ def write(A, V, out):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0]); ap.add_argument("folder"); ap.add_argument("--out"); ap.add_argument("--name"); ap.add_argument("--no-figures", action="store_true")
     ap.add_argument("--figures-only", action="store_true", help="draw the dashboard again from the saved tables")
-    a = ap.parse_args(); S = load_folder(a.folder); out = a.out or a.folder + "/stats"; name = a.name or S["name"]
+    ap.add_argument("--field", help="folder holding field/ (maps and residual video), when it is not FOLDER")
+    a = ap.parse_args(); S = load_folder(a.folder, a.field); out = a.out or a.folder + "/stats"; name = a.name or S["name"]
     if a.figures_only:
         A = pickle.load(open(out + "/stats.pkl", "rb")); prof = np.load(out + "/profiles.npz")
         for v in S["V"]:

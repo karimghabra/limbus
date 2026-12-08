@@ -1,0 +1,5 @@
+# The learned vessel annotators (limbusmap/annotators.py; weights in models/, see models/README.md), on top of
+# requirements-limbusmap.txt. Inference only. Tested with torch 2.14 (CUDA 13 build on the analysis machine); the
+# processor-only build works too and is much smaller:
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu
+torch>=2.2

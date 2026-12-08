@@ -295,6 +295,18 @@ direction of each vessel.
   always does; the Map tab's full build does when **keep every step for the
   Analysis tab** is ticked; it is off by default). A burst processed without them shows
   **Process with steps**, which runs it again with them.
+- **Annotator** picks whose vessel network is shown: the **Non-learning
+  pipeline** (default), the **Initial learned models**, or the **Learned,
+  retrained on life-like synthetic vessels** (the learned tracker's network,
+  with its steps: seeds, tracked network, junction and crossing heat maps,
+  learned diameter). Switching keeps the place and the step. A learned
+  network adds the learned lumen diameter (vessels under 30 µm) to the
+  network's numbers and draws the heat map's provisional junctions in purple.
+  **Process with steps** annotates the burst with every annotator that can
+  run here; the learned ones need torch and their weights
+  (`requirements-learned.txt`, [`models/README.md`](models/README.md)), and an
+  annotator that cannot run says why. Details:
+  [`limbusmap/README.md`](limbusmap/README.md#vessel-annotators---annotator).
 
 ## Analysis on another computer
 
