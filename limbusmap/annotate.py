@@ -91,7 +91,7 @@ def annotate(mode, od, vz, valid, F, models=None, device=None, rec=None, log=pri
     T["t_dense_s"] = time.time() - t
     log(f"  diameter head: {D['queries']} queries ({T['t_diameter_s']:.0f} s); heat maps: {R['provisional']['confirmed']} of {len(R['junctions'])} junctions confirmed, "
         f"{len(R['provisional']['junctions'])} added ({T['t_dense_s']:.0f} s)")
-    if rec is not None: rec.learned(mode, R, D, q, paths, seeds, TK.P0)
+    if rec is not None: rec.learned(mode, R, D, q, paths, seeds, TK.P0, (DN.TC, DN.TA))
     return R, q, T
 
 

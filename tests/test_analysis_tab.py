@@ -283,7 +283,6 @@ def test_the_annotator_choice_shows_each_annotator_side_by_side(app, tmp_path, m
     assert "1 added" in rows["Heat-map junctions (provisional)"]
     layer = g.network.layer("speed")
     assert any(m["label"] == "heat-map junction (provisional)" for m in layer["marks"])
-    assert not any(m["label"] == "heat-map junction (provisional)" for m in g.network.layer("speed", provisional=False)["marks"])
     # back to the non-learning pipeline: its own network, no learned extras
     tab.annotator.setCurrentIndex(0)
     tab._annotator_changed()

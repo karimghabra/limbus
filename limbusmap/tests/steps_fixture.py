@@ -113,7 +113,7 @@ def learned_output(d, F, R, V, mode="learned-lifelike"):
     rec = ST.Recorder(d, annotator=mode)
     seeds = [dict(p=np.asarray(v["path"][len(v["path"]) // 2], float)) for v in V]
     paths = {k: os.path.join("models", f) for k, f in AN.MODES[mode]["models"].items()}
-    rec.learned(mode, R, D, q, paths, seeds, dict(seed_every=10.0, tau_go=0.5, cone=60.0, d_ref=60.0))
+    rec.learned(mode, R, D, q, paths, seeds, dict(seed_every=10.0, tau_go=0.5, cone=60.0, d_ref=60.0), (0.4, 0.6))
     rec.speed(V, FPS, {"direction confidence above": 0.05})
     rec.save()
     json.dump(dict(name=os.path.basename(d), ok=True, annotator=mode, fps=FPS, vessels=len(V), steps=True), open(os.path.join(od_dir, "fit.json"), "w"))

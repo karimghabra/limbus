@@ -499,10 +499,11 @@ class Recorder:
 
     def f_learned(self, name): return self.f(f"{self.annotator}_{name}")
 
-    def learned(self, mode, R, D, q, paths, seeds, tracker_params):
+    def learned(self, mode, R, D, q, paths, seeds, tracker_params, heat_thresholds):
         """the steps of a learned annotator (annotate.py): seeds, the tracked network, the two heat maps with their
         provisional lists, the learned diameter. q: the three dense maps (centreline, junction, crossing heat); D:
-        diameter.vessel_diameters; seeds: the tracker's seeds; tracker_params: its settings (tracker.P0)"""
+        diameter.vessel_diameters; seeds: the tracker's seeds; tracker_params: its settings (tracker.P0); heat_thresholds:
+        the junction heat that confirms and the peak heat that adds a junction (dense.TC, dense.TA)"""
         from . import vessels as VS, annotators as AN
         try: valid = np.load(os.path.join(self.d, "field", "maps.npz"))["valid"].astype(bool)
         except Exception: valid = np.ones(np.shape(q[0]), bool)
@@ -521,7 +522,7 @@ class Recorder:
         v.points([x["p"] for x in P.get("junctions", [])], "dot", "#c058ff", 5, "heat-map junction added (provisional)"); v.save(self.f_learned("v_heat_junctions.json"))
         self.E["heat_junctions"] = entry("heat_junctions", images=[dict(file=f"{self.annotator}_heat_junctions.jpg", label="junction heat", legend="0 (dark) to 1 (bright)")],
                                          vectors=[dict(file=f"{self.annotator}_v_heat_junctions.json", label="network, confirmed and added junctions")],
-                                         params={"model": files["dense"], "confirms at": 0.4, "adds a peak from": 0.6}, stats={"network junctions": len(J), "confirmed": P.get("confirmed"), "added (provisional)": len(P.get("junctions", []))})
+                                         params={"model": files["dense"], "confirms at": heat_thresholds[0], "adds a peak from": heat_thresholds[1]}, stats={"network junctions": len(J), "confirmed": P.get("confirmed"), "added (provisional)": len(P.get("junctions", []))})
         heat(self.f_learned("heat_crossings.jpg"), q[2], valid, 0.0, 1.0, "magma")
         network_vec(R).save(self.f_learned("v_heat_crossings.json"))
         self.E["heat_crossings"] = entry("heat_crossings", images=[dict(file=f"{self.annotator}_heat_crossings.jpg", label="crossing heat", legend="0 (dark) to 1 (bright)")],

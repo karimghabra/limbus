@@ -179,9 +179,9 @@ class BurstNetwork:
                              f"{len(pv.get('junctions', []))} added"))
         return rows
 
-    def layer(self, mode="speed", lines=True, nodes=True, arrows=True, provisional=True):
-        """the network as a vector layer (limbusmap/steps.py's format); a learned annotator's provisional heat-map
-        junctions with it unless provisional=False"""
+    def layer(self, mode="speed", lines=True, nodes=True, arrows=True):
+        """the network as a vector layer (limbusmap/steps.py's format), with a learned annotator's provisional heat-map
+        junctions"""
         paths, marks, arr = {}, [], {}
         order = sorted(self.vessels, key=lambda v: (np.isfinite(v["speed"]), v["d_um"] if np.isfinite(v["d_um"]) else 0.0))
         for v in order:
@@ -203,11 +203,10 @@ class BurstNetwork:
                 xy = [c for n in self.nodes if n["kind"] == kind for c in (n["x"], n["y"])]
                 if xy:
                     marks.append(dict(shape=shape, color=col, size=size, label=label, xy=xy))
-            if provisional:
-                for key, (shape, col, size, label) in PROVISIONAL_STYLE.items():
-                    xy = [c for n in self.provisional.get(key, []) for c in (n["x"], n["y"])]
-                    if xy:
-                        marks.append(dict(shape=shape, color=col, size=size, label=label, xy=xy))
+            for key, (shape, col, size, label) in PROVISIONAL_STYLE.items():
+                xy = [c for n in self.provisional.get(key, []) for c in (n["x"], n["y"])]
+                if xy:
+                    marks.append(dict(shape=shape, color=col, size=size, label=label, xy=xy))
             out["marks"] = marks
         out["arrows"] = [dict(color=c, size=9, label="flow", xy=xy) for c, xy in arr.items()]
         return out
