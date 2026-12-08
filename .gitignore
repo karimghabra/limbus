@@ -33,3 +33,6 @@ notebooks/neural_cache/
 notebooks/flow_outputs/
 notebooks/synthetic_outputs/
 __marimo__/
+
+# weights of the learned annotators (models/README.md says where they come from)
+models/*.pt

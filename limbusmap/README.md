@@ -63,6 +63,35 @@ earlier bursts it overlaps and writes `OUT/quick/map/coverage.png` (the new burs
 record a field between it and the map before the patient leaves. Bursts with no quick look yet get one on the first
 `--quick` run. The full run later reuses the frame scan.
 
+## Vessel annotators: `--annotator`
+
+The network above comes from the non-learning pipeline, which always runs and stays the default. Two learned
+annotators can annotate each burst as well, side by side (`limbusmap/annotators.py`; inference only, nothing trains):
+
+| name | tracker | junction heat map | diameter head |
+|---|---|---|---|
+| `learned-initial` (Initial learned models) | `tracker_m3.pt` | `dense_net.pt` | `query_net.pt` |
+| `learned-lifelike` (Learned, retrained on life-like synthetic vessels) | `tracker_m5_lifelike.pt` | `dense_lf.pt` | `query_sup.pt` |
+
+`--annotator learned-lifelike` (or `all`; may be repeated) runs the step `python -m limbusmap.annotate` after the
+burst's own statistics. The learned tracker grows the network from the consolidated fit's seeds and walks through
+crossings (`limbusmap/learned/tracker.py`); its network gets the same equivalent diameter, speed and statistics as the
+non-learning one. Two extras, kept as separate, labelled fields: the diameter head's learned lumen diameter
+(`d_learned_um`, given only for vessels fitted under 30 µm, where the fitted width is the blur's; `d_learned_raw_um`
+and `d_learned_col_um` in `stats/vessels.csv` give it for every vessel) and the junction heat map's provisional
+junctions (`provisional` in `fit/network.json`: junctions of the network it confirms, and peaks it adds). The crossing
+heat map is drawn as a step for inspection only. Results go to `bursts/<burst>/annotators/<name>/` with the same files
+as the burst's own (`fit.json`, `fit/network.json`, `stats/`), and with `--keep-steps` the steps to
+`steps/steps-<name>.json`, sharing the preprocessing steps. The map is always built from the non-learning networks.
+
+They need torch (`pip install -r requirements-learned.txt`) and the six weights files in `models/` of the repository,
+or in the folder named by `--models` or `LIMBUS_MODELS`; the weights are not in git (`models/README.md` says where they
+come from). Without them limbusmap and the recorder run as before, and an annotator asked for is reported as not run,
+with the reason. `--device auto` (default) uses the graphics card when it has 1.5 GB free, else the processor (also
+`LIMBUS_DEVICE`). Each learned annotator adds, on a 20 s strip of 2026-11-27, about 2.5 min on the graphics card and
+4-5 min on the processor (4 threads), at about 2 GB; the tracker takes 2-3 min of it either way (it asks one question
+at a time), and the networks found on the two are the same within a vessel or two.
+
 ## Running it
 
 Run from the repository root. Thread budget: `--threads 6` (default); memory stays under about 6 GB (each step
@@ -110,7 +139,8 @@ twice the time.
 `test_session_synthetic.py` runs two overlapping bursts of the synthetic eye through the whole chain and checks the
 registration and the recovered vessels against the truth; `test_register.py` checks the joint registration on fields
 cut from one image with known offsets; `test_steps.py` checks `--keep-steps` on a small synthetic field through the
-real fit (seconds).
+real fit (seconds); `test_annotators.py` checks the annotators' choice, missing weights and output structure, and runs
+the learned step on that field where torch and the weights are present (else it is skipped).
 
 <!-- protocol -->
 ## Recording a session for a map (one page)

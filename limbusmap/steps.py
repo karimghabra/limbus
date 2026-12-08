@@ -53,6 +53,17 @@ CATALOGUE = [
     ("speed", "Flow", "Speed and direction", "Red-cell speed along every vessel (colour; grey: no reportable speed) and the direction of flow (arrows)."),
 ]
 IDS = [c[0] for c in CATALOGUE]
+# a learned annotator (annotators.py): the preprocessing and the consolidated fit (its seeds) up to the centrelines are
+# the non-learning ones; then its own steps
+SHARED = IDS[:IDS.index("geometry") + 1]
+LEARNED_CATALOGUE = [
+    ("seeds", "Learned annotator", "Seeds", "Where the learned tracker starts: a point every 10 px along every piece of the consolidated fit, widest pieces first. The tracker itself decides whether a seed lies on a vessel."),
+    ("tracker", "Learned annotator", "Tracked network", "The learned tracker grown from the seeds: at each step a network reads the image around the tracker and says which way its vessel goes on, whether a branch leaves and whether another vessel crosses; it walks through crossings (yellow rings) and starts new tracks on branches. One colour per vessel; junctions white."),
+    ("heat_junctions", "Learned annotator", "Junction heat map (provisional)", "A second network reads the whole field at once and marks where vessels join. Junctions of the network it confirms (white rings) and peaks it adds on the network (purple): a second, provisional list beside the tracker's junctions, not checked against hand marks on recordings."),
+    ("heat_crossings", "Learned annotator", "Crossing heat map (not used)", "The same network's map of where one vessel passes over another, shown for inspection only: on synthetic fields with exact truth it found 4 % of the crossings, and on recordings it lights up dark stretches of single vessels, so it makes no list. Crossings come from the tracker (yellow rings)."),
+    ("learned_diameter", "Learned annotator", "Learned diameter", "A third network reads a patch around points of every vessel and the measurements the fit makes there, and gives the lumen diameter. Shown beside the fitted value for vessels the fit measures under 30 µm, where the fitted width is the blur's; from 30 µm up the fitted width is kept. Colour: learned over fitted diameter."),
+]
+LEARNED_IDS = [c[0] for c in LEARNED_CATALOGUE]
 
 GRAPH, END, BRANCH, REMOVED, ADDED = "#38c8ff", "#ffa030", "#ffffff", "#ff3b30", "#3ddc84"
 JUNCTION, TCONTACT, CROSSING, CONTACT = "#ffffff", "#ffffff", "#ffeb00", "#ffb000"
@@ -161,9 +172,9 @@ def network_vec(R, label_prefix=""):
 def _sdir(d): p = os.path.join(d, "steps"); os.makedirs(p, exist_ok=True); return p
 
 
-def _part(d, name, entries):
+def _part(d, name, entries, annotator=None):
     with open(os.path.join(_sdir(d), name + ".json"), "w") as f: json.dump(entries, f, indent=1, default=_num)
-    write_manifest(d)
+    write_manifest(d, annotator)
 
 
 def _num(x):
@@ -175,7 +186,7 @@ def _num(x):
 
 
 def entry(sid, images=(), vectors=(), params=None, stats=None, background=False, space="field", network=None, missing=None):
-    group, title, explain = {c[0]: c[1:] for c in CATALOGUE}[sid]
+    group, title, explain = {c[0]: c[1:] for c in CATALOGUE + LEARNED_CATALOGUE}[sid]
     e = dict(id=sid, group=group, title=title, explain=explain, params=params or {}, stats=stats or {}, images=list(images),
              vectors=list(vectors), background=background, space=space)
     if network: e["network"] = network
@@ -183,28 +194,51 @@ def entry(sid, images=(), vectors=(), params=None, stats=None, background=False,
     return e
 
 
-def write_manifest(d):
-    """steps.json from the parts written so far (pre.json, fit.json), in the order of the processing"""
+def manifest_name(annotator=None):
+    """steps.json for the non-learning annotator, steps-<annotator>.json for a learned one"""
+    return "steps.json" if annotator in (None, "analytic") else f"steps-{annotator}.json"
+
+
+def write_manifest(d, annotator=None):
+    """steps.json from the parts written so far (pre.json, fit.json), in the order of the processing; for a learned
+    annotator steps-<annotator>.json: the preprocessing and the consolidated fit up to its centrelines, then the
+    annotator's own steps (fit-<annotator>.json)"""
+    if annotator in (None, "analytic"):
+        for a in learned_parts(d): write_manifest(d, a)                # their shared steps follow the non-learning fit
     sd = _sdir(d); parts = {}
-    for name in ("pre", "fit"):
-        try: parts.update(json.load(open(os.path.join(sd, name + ".json"))))
+    learned = annotator not in (None, "analytic")
+    for name in ("pre", "fit") + ((f"fit-{annotator}",) if learned else ()):
+        try:
+            P = json.load(open(os.path.join(sd, name + ".json")))
+            if learned and name == "fit": P = {k: v for k, v in P.items() if k in SHARED}
+            if learned and name == f"fit-{annotator}": parts["_stopped"] = P.pop("_stopped", None); parts["_learned"] = True
+            parts.update(P)
         except (OSError, ValueError): pass
+    if learned and not parts.pop("_learned", False): return None
     canvas = None
     try:
         with np.load(os.path.join(d, "field", "maps.npz")) as m: canvas = list(m["valid"].shape)
     except Exception: pass
     stopped = parts.pop("_stopped", None); steps = []
-    for sid in IDS:
+    for sid in (SHARED + LEARNED_IDS + ["speed"] if learned else IDS):
         if sid in parts: steps.append(parts[sid])
         else:
             pre = sid in ("raw", "stabilised", "timeline", "mean_od", "residual_var")
             steps.append(entry(sid, missing=MISSING_PRE if pre else f"not kept: the fit was stopped ({stopped})" if stopped else MISSING_FIT))
     name = os.path.basename(os.path.normpath(d))
     out = dict(version=VERSION, burst=name, canvas=canvas, um_per_px=UM, background="mean.jpg" if os.path.exists(os.path.join(sd, "mean.jpg")) else None, steps=steps)
-    tmp = os.path.join(sd, "steps.json.tmp")
+    if learned: out["annotator"] = annotator
+    fn = manifest_name(annotator); tmp = os.path.join(sd, fn + ".tmp")
     with open(tmp, "w") as f: json.dump(out, f, indent=1, default=_num)
-    os.replace(tmp, os.path.join(sd, "steps.json"))
+    os.replace(tmp, os.path.join(sd, fn))
     return out
+
+
+def learned_parts(d):
+    """the learned annotators whose steps a burst folder keeps"""
+    from .annotators import LEARNED
+    sd = os.path.join(d, "steps")
+    return [m for m in LEARNED if os.path.exists(os.path.join(sd, f"fit-{m}.json"))]
 
 
 def write_mean(d, maps=None):
@@ -333,8 +367,9 @@ class Recorder:
     """Handed to consol.fit and thin.cut as rec(stage, **data): writes each stage's images and layers at once (nothing
     large is kept), and fit.json with the entries at the end (save())."""
 
-    def __init__(self, d):
+    def __init__(self, d, annotator=None):
         self.d = d; self.sd = _sdir(d); self.E = {}; self.seen = {}; self.p = {}; self.valid = None
+        self.annotator = None if annotator in (None, "analytic") else annotator
         try: write_mean(d)
         except Exception: pass
 
@@ -462,15 +497,65 @@ class Recorder:
                                 stats={"vessels": len(V), "with a reportable speed": len(rep), "median speed (µm/s)": round(float(np.median(sp))) if sp else None,
                                        "speeds": "the per-vessel statistics' corrected estimator where they exist (stats/vessels.csv), else the fit's lag search"})
 
+    def f_learned(self, name): return self.f(f"{self.annotator}_{name}")
+
+    def learned(self, mode, R, D, q, paths, seeds, tracker_params, heat_thresholds):
+        """the steps of a learned annotator (annotate.py): seeds, the tracked network, the two heat maps with their
+        provisional lists, the learned diameter. q: the three dense maps (centreline, junction, crossing heat); D:
+        diameter.vessel_diameters; seeds: the tracker's seeds; tracker_params: its settings (tracker.P0); heat_thresholds:
+        the junction heat that confirms and the peak heat that adds a junction (dense.TC, dense.TA)"""
+        from . import vessels as VS, annotators as AN
+        try: valid = np.load(os.path.join(self.d, "field", "maps.npz"))["valid"].astype(bool)
+        except Exception: valid = np.ones(np.shape(q[0]), bool)
+        files = {k: os.path.basename(p) for k, p in paths.items()}; TP = tracker_params
+        v = Vec().points([s_["p"] for s_ in seeds], "dot", ADDED, 2, "seed"); v.save(self.f_learned("v_seeds.json"))
+        self.E["seeds"] = entry("seeds", vectors=[dict(file=f"{self.annotator}_v_seeds.json", label="seeds")], background=True,
+                                params={"every (px)": TP.get("seed_every")}, stats={"seeds": len(seeds)})
+        T = R.get("tracks", {})
+        v = network_vec(R); v.save(self.f_learned("v_tracker.json"))
+        self.E["tracker"] = entry("tracker", vectors=[dict(file=f"{self.annotator}_v_tracker.json", label="tracked vessels, junctions and crossings")], background=True,
+                                  params={"model": files["tracker"], "way on (probability)": TP.get("tau_go"), "cone (degrees)": TP.get("cone"), "zoomed out for vessels wider than (µm)": TP.get("d_ref")},
+                                  stats={"tracks": len(T), "vessels": len(set(R.get("vessel_of_edge", []))), "junctions": len(R.get("junctions", [])), "crossings": len(R.get("crossings", []))})
+        J = R.get("junctions", []); P = R.get("provisional", {})
+        heat(self.f_learned("heat_junctions.jpg"), q[1], valid, 0.0, 1.0, "magma")
+        v = network_vec(R); v.points([j["p"] for j in J if j.get("heat_confirmed")], "ring", JUNCTION, 8, "junction confirmed by the heat map")
+        v.points([x["p"] for x in P.get("junctions", [])], "dot", "#c058ff", 5, "heat-map junction added (provisional)"); v.save(self.f_learned("v_heat_junctions.json"))
+        self.E["heat_junctions"] = entry("heat_junctions", images=[dict(file=f"{self.annotator}_heat_junctions.jpg", label="junction heat", legend="0 (dark) to 1 (bright)")],
+                                         vectors=[dict(file=f"{self.annotator}_v_heat_junctions.json", label="network, confirmed and added junctions")],
+                                         params={"model": files["dense"], "confirms at": heat_thresholds[0], "adds a peak from": heat_thresholds[1]}, stats={"network junctions": len(J), "confirmed": P.get("confirmed"), "added (provisional)": len(P.get("junctions", []))})
+        heat(self.f_learned("heat_crossings.jpg"), q[2], valid, 0.0, 1.0, "magma")
+        network_vec(R).save(self.f_learned("v_heat_crossings.json"))
+        self.E["heat_crossings"] = entry("heat_crossings", images=[dict(file=f"{self.annotator}_heat_crossings.jpg", label="crossing heat", legend="0 (dark) to 1 (bright)")],
+                                         vectors=[dict(file=f"{self.annotator}_v_heat_crossings.json", label="the tracker's network and crossings")],
+                                         params={"model": files["dense"]}, stats={"network crossings": len(R.get("crossings", []))})
+        v = Vec(); ratios = []
+        for p_ in (VS.vessel_paths(R) if R.get("export") else []):
+            dl = D["lumen"].get(p_["id"]); df = R["vessel_d_um"].get(p_["id"], np.nan)
+            if dl is None or not np.isfinite(df): continue
+            if df >= AN.LEARNED_D_MAX_UM: v.lines([p_["path"]], "#808080", 1.5, f"fitted {AN.LEARNED_D_MAX_UM:.0f} µm and more: fitted width kept"); continue
+            rt = dl / max(df, 1e-6); ratios.append(rt)
+            col = "#2f7de1" if rt < 0.8 else "#ff8c1a" if rt > 1.25 else "#3ddc84"
+            v.lines([p_["path"]], col, 2.5, "learned under 0.8 of fitted" if rt < 0.8 else "learned over 1.25 of fitted" if rt > 1.25 else "learned within 0.8-1.25 of fitted")
+        v.save(self.f_learned("v_learned_diameter.json"))
+        dls = [x for x in D["lumen"].values() if np.isfinite(x)]
+        self.E["learned_diameter"] = entry("learned_diameter", vectors=[dict(file=f"{self.annotator}_v_learned_diameter.json", label="vessels by learned / fitted diameter")], background=True,
+                                           params={"model": files["diameter"], "given below (µm, fitted)": AN.LEARNED_D_MAX_UM, "views averaged": D.get("views"), "query every (px)": D.get("step")},
+                                           stats={"queries": D.get("queries"), "vessels with a learned diameter": len(ratios), "median learned / fitted": round(float(np.median(ratios)), 2) if ratios else None,
+                                                  "median learned (µm), all vessels": round(float(np.median(dls)), 1) if dls else None})
+
     def save(self, why=None):
         """why: the fit was stopped, for what the stages it did not keep show instead"""
+        if self.annotator:
+            _part(self.d, f"fit-{self.annotator}", dict(self.E, _stopped=why) if why else self.E, annotator=self.annotator); return
         _part(self.d, "fit", dict(self.E, _stopped=why) if why else self.E)
 
 
 # ------------------------------------------------------------------------------------------------ the network
-def write_network(d, R, V, fps, canvas):
+def write_network(d, R, V, fps, canvas, annotator="analytic"):
     """fit/network.json: the burst's vessels (centreline, diameter, the fit's own speed signed along the centreline)
-    and its meeting points, for viewers; the per-vessel statistics (stats/vessels.csv) join on the vessel id"""
+    and its meeting points, for viewers; the per-vessel statistics (stats/vessels.csv) join on the vessel id.
+    A learned annotator's network adds each vessel's learned lumen diameter (d_learned_um: only where the fitted
+    diameter is under 30 um) and the junction heat map's provisional junctions (provisional)."""
     nodes = [dict(x=round(float(j["p"][0]), 1), y=round(float(j["p"][1]), 1), kind=j["kind"]) for j in R.get("junctions", [])]
     nodes += [dict(x=round(float(x["p"][0]), 1), y=round(float(x["p"][1]), 1), kind=x["kind"]) for x in R.get("crossings", []) if x["kind"] in ("crossing", "contact")]
     ves = []
@@ -478,7 +563,13 @@ def write_network(d, R, V, fps, canvas):
         P = np.asarray(v["path"], float); r = np.asarray(v.get("r", []), float)
         ves.append(dict(id=int(v["id"]), xy=_flat(P), r_px=round(float(np.median(r)), 2) if len(r) else None, d_um=_num(float(v.get("d_um", np.nan))), d_from=v.get("d_from", ""),
                         v_px_frame=_num(float(v.get("v", np.nan))), conf=_num(float(v.get("conf", 0.0))), reportable=bool(v.get("reportable"))))
-    out = dict(version=1, canvas=list(canvas), um_per_px=UM, fps=float(fps), vessels=ves, nodes=nodes)
+        if "d_learned_um" in v: ves[-1]["d_learned_um"] = _num(float(v["d_learned_um"]))
+    out = dict(version=1, canvas=list(canvas), um_per_px=UM, fps=float(fps), vessels=ves, nodes=nodes, annotator=annotator)
+    pv = R.get("provisional")
+    if pv:
+        out["provisional"] = dict(source=pv.get("source"), rule=pv.get("rule"),
+                                  junctions=[dict(x=round(float(x["p"][0]), 1), y=round(float(x["p"][1]), 1), heat=round(float(x["heat"]), 3)) for x in pv.get("junctions", [])],
+                                  confirmed=[dict(x=round(float(j["p"][0]), 1), y=round(float(j["p"][1]), 1)) for j in R.get("junctions", []) if j.get("heat_confirmed")])
     os.makedirs(os.path.join(d, "fit"), exist_ok=True)
     tmp = os.path.join(d, "fit", "network.json.tmp")
     with open(tmp, "w") as f: json.dump(out, f, separators=(",", ":"))

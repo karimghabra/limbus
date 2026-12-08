@@ -864,7 +864,7 @@ class MapTab(QtWidgets.QWidget):
         self.job = None
         self.pending_quick = None       # the newest burst waiting for a quick map
         self.held = None                # a full build or bursts job suspended while a quick map runs
-        self.pending_bursts = []        # (folder, [burst names], redo) waiting to be processed with their steps
+        self.pending_bursts = []        # (folder, [burst names], redo, learned annotators) waiting to be processed with their steps
         self.folder = None              # the session folder the tab shows
         self.data = None                # what is loaded in the viewer
         self.selected = None
@@ -1250,12 +1250,13 @@ class MapTab(QtWidgets.QWidget):
         self._start("full", args)
 
     # ---- bursts for the Review and Analysis tabs ----
-    def request_bursts(self, folder, names, redo=False):
+    def request_bursts(self, folder, names, redo=False, annotators=()):
         """these bursts of `folder` processed with every step kept, no map:
-        after a quick map that waits, one job at a time"""
+        after a quick map that waits, one job at a time. annotators: learned
+        annotators (limbusmap/annotators.py) to annotate them with as well"""
         folder = os.path.abspath(folder)
         if self.bursts_state(folder, names[0]) is None:
-            self.pending_bursts.append((folder, list(names), bool(redo)))
+            self.pending_bursts.append((folder, list(names), bool(redo), list(annotators)))
         self._start_next()
         self._update_buttons()
 
@@ -1264,7 +1265,7 @@ class MapTab(QtWidgets.QWidget):
         key = os.path.normcase(os.path.abspath(folder))
         if self._bursts_job(key, name) is not None:
             return "running"
-        if any(os.path.normcase(f) == key and name in n for f, n, _ in self.pending_bursts):
+        if any(os.path.normcase(p[0]) == key and name in p[1] for p in self.pending_bursts):
             return "waiting"
         return None
 
@@ -1286,12 +1287,14 @@ class MapTab(QtWidgets.QWidget):
                 return j
         return None
 
-    def _start_bursts(self, folder, names, redo):
+    def _start_bursts(self, folder, names, redo, annotators=()):
         out = os.path.join(folder, "limbusmap")
         os.makedirs(out, exist_ok=True)
         args = [folder, "-o", out, "--bursts", *names, "--no-map", "--keep-steps", "--threads", str(FULL_THREADS)]
         if redo:
             args.append("--redo")
+        for a in annotators:
+            args += ["--annotator", a]
         job = MapJob("bursts", args, self.python, self.child_flags, self)
         job.folder, job.names = folder, list(names)
         job.line.connect(self._job_line)

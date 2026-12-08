@@ -19,6 +19,13 @@ shows.
               (python -m limbusmap FOLDER --bursts NAME --no-map --keep-steps)
               through the Map tab's queue: one analysis at a time, at the
               lowest priority, suspended while the camera captures
+    annotator the vessel annotator whose result is shown: the non-learning
+              pipeline (default) or a learned one (limbusmap/annotators.py:
+              the learned tracker's network, its learned diameter and the
+              heat map's provisional junctions), each in its own folder of
+              the burst's output. A burst is processed with every annotator
+              that can run here (torch and the weights present), so the
+              choice switches between results side by side
 
 Nothing of the pipeline runs in the recorder's own process: everything shown
 is read from the files limbusmap writes.
@@ -30,6 +37,7 @@ import cv2
 from PyQt5 import QtCore, QtGui, QtWidgets
 
 import maptab
+from limbusmap import annotators as AN
 from maptab import UM_PER_PX, read_json, read_csv, num, truthy, fmt, short, open_path, MapView
 
 MEASURED_UM, RESOLVED_UM = 30.0, 20.0         # limbusmap/vstats.py
@@ -40,7 +48,11 @@ CLASS_TEXT = {"measured": "30 µm and up (fitted width)", "provisional": "20-30 
 NO_SPEED = "#969696"
 NODE_STYLE = {"junction": ("dot", "#ffffff", 4, "junction"), "t-contact": ("ring", "#ffffff", 5, "T-contact"),
               "crossing": ("ring", "#ffeb00", 7, "crossing"), "contact": ("ring", "#ffb000", 7, "contact (shared stretch)")}
+PROVISIONAL_STYLE = {"junctions": ("dot", "#c058ff", 5, "heat-map junction (provisional)")}
 SPEED_BINS = 16
+# switching annotators keeps the step, or goes to its counterpart: the non-learning continuity stage <-> the tracker
+STEP_COUNTERPART = {"continuity": "tracker", "thin": "tracker", "tracker": "thin", "seeds": "geometry", "heat_junctions": "thin",
+                    "heat_crossings": "thin", "learned_diameter": "thin"}
 MAP_STEPS = [
     ("map_mosaic", "Map", "Mosaic", "Each burst's stabilised mean, placed by the joint registration of all the bursts and blended at the seams.",
      "map_mosaic.jpg", "field"),
@@ -133,8 +145,11 @@ class BurstNetwork:
             cls = r.get("d_class") if r is not None and np.isfinite(d_um) else None
             if cls not in CLASS_COL:
                 cls = d_class(d_um, v.get("d_from") or "")
-            self.vessels.append(dict(id=int(v["id"]), P=P, speed=speed, sign=sign, d_um=d_um, d_class=cls))
+            dl = num(r.get("d_learned_um")) if r is not None and "d_learned_um" in r else num(v.get("d_learned_um"))
+            self.vessels.append(dict(id=int(v["id"]), P=P, speed=speed, sign=sign, d_um=d_um, d_class=cls, d_learned=dl))
         self.nodes = [n for n in j.get("nodes", []) if n.get("kind") in NODE_STYLE]
+        self.annotator = j.get("annotator") or AN.DEFAULT
+        self.provisional = j.get("provisional") or {}
         sp = np.array([v["speed"] for v in self.vessels], float)
         sp = sp[np.isfinite(sp)]
         self.vmax = max(100.0, round(float(np.percentile(sp, 95)) / 100.0) * 100.0) if len(sp) else 1000.0
@@ -153,10 +168,20 @@ class BurstNetwork:
                 ("Junctions", f"{c.get('junction', 0)}"), ("T-contacts", f"{c.get('t-contact', 0)}"),
                 ("Crossings", f"{c.get('crossing', 0) + c.get('contact', 0)}"),
                 ("Speeds from", "the statistics (corrected estimator)" if self.from_stats else "the fit (lag search); no statistics yet")]
+        if self.annotator != AN.DEFAULT:
+            rows.insert(0, ("Annotator", AN.label(self.annotator)))
+            pairs = [(v["d_learned"], v["d_um"]) for v in self.vessels if np.isfinite(v["d_learned"]) and np.isfinite(v["d_um"]) and v["d_um"] > 0]
+            rows.append(("Learned diameter", f"{len(pairs)} vessels under {AN.LEARNED_D_MAX_UM:.0f} µm" +
+                         (f", median {np.median([a for a, _ in pairs]):.1f} µm, {np.median([a / b for a, b in pairs]):.2f} × the fitted value" if pairs else "")))
+            pv = self.provisional
+            if pv:
+                rows.append(("Heat-map junctions (provisional)", f"{len(pv.get('confirmed', []))} of the network's junctions confirmed, "
+                             f"{len(pv.get('junctions', []))} added"))
         return rows
 
     def layer(self, mode="speed", lines=True, nodes=True, arrows=True):
-        """the network as a vector layer (limbusmap/steps.py's format)"""
+        """the network as a vector layer (limbusmap/steps.py's format), with a learned annotator's provisional heat-map
+        junctions"""
         paths, marks, arr = {}, [], {}
         order = sorted(self.vessels, key=lambda v: (np.isfinite(v["speed"]), v["d_um"] if np.isfinite(v["d_um"]) else 0.0))
         for v in order:
@@ -176,6 +201,10 @@ class BurstNetwork:
         if nodes:
             for kind, (shape, col, size, label) in NODE_STYLE.items():
                 xy = [c for n in self.nodes if n["kind"] == kind for c in (n["x"], n["y"])]
+                if xy:
+                    marks.append(dict(shape=shape, color=col, size=size, label=label, xy=xy))
+            for key, (shape, col, size, label) in PROVISIONAL_STYLE.items():
+                xy = [c for n in self.provisional.get(key, []) for c in (n["x"], n["y"])]
                 if xy:
                     marks.append(dict(shape=shape, color=col, size=size, label=label, xy=xy))
             out["marks"] = marks
@@ -433,26 +462,36 @@ class Gallery:
         self.steps, self.background, self.network, self.why = steps, background, network, why
         self.burst_dir = burst_dir
         self.canvas = None
+        self.annotator = AN.DEFAULT
 
     @staticmethod
-    def of_burst(d, burst_dir=None):
-        man = read_json(os.path.join(d, "steps", "steps.json"))
+    def of_burst(d, burst_dir=None, annotator=AN.DEFAULT):
+        """the burst's steps and network as `annotator` (limbusmap/annotators.py) made them"""
+        man = read_json(os.path.join(d, "steps", "steps.json" if annotator == AN.DEFAULT else f"steps-{annotator}.json"))
         net = None
         try:
-            net = BurstNetwork(d)
+            net = BurstNetwork(AN.out_dir(d, annotator))
         except Exception:
             pass
         name = os.path.basename(os.path.normpath(d))
         if not man:
-            fit = read_json(os.path.join(d, "fit.json"), {})
-            why = ("This burst was processed without its steps." if fit.get("ok") else
-                   f"This burst has no fit: {fit.get('why')}" if fit else "This burst has not been processed yet.")
+            fit = read_json(os.path.join(AN.out_dir(d, annotator), "fit.json"), {})
+            if annotator != AN.DEFAULT and not fit:
+                miss = AN.missing(annotator)
+                why = (f"This burst has not been annotated by the {AN.label(annotator)} yet."
+                       + (" It cannot run here: " + "; ".join(miss) + "." if miss else
+                          " Press \"Process with steps\" to process it again with every annotator that can run here."))
+            else:
+                why = ("This burst was processed without its steps." if fit.get("ok") else
+                       f"This burst has no fit: {fit.get('why')}" if fit else "This burst has not been processed yet.")
             g = Gallery("burst", d, name, [], network=net, why=why, burst_dir=burst_dir)
+            g.annotator = annotator
             return g
         bg = man.get("background")
         g = Gallery("burst", d, name, man.get("steps", []), background=os.path.join(d, "steps", bg) if bg else None, network=net,
                     burst_dir=burst_dir)
         g.canvas = man.get("canvas")
+        g.annotator = annotator
         return g
 
     @staticmethod
@@ -529,6 +568,7 @@ class AnalysisTab(QtWidgets.QWidget):
         self.checks = {}            # layer key -> checkbox
         self.field_state = None     # the field view's zoom and position, kept from step to step
         self.waiting = None         # (folder, name) of a burst being processed for the tab
+        self._kept_view = None      # the view kept while the annotator is switched (the same place, another annotator)
         self._build_ui()
         mt = getattr(main, "map_tab", None)
         if mt is not None:
@@ -546,12 +586,23 @@ class AnalysisTab(QtWidgets.QWidget):
         self.source.setMinimumWidth(360)
         self.source.activated.connect(lambda _i: self._load_source())
         top.addWidget(self.source, 1)
+        top.addWidget(QtWidgets.QLabel("Annotator"))
+        self.annotator = QtWidgets.QComboBox()
+        for m in AN.ORDER:
+            self.annotator.addItem(AN.label(m), m)
+            self.annotator.setItemData(self.annotator.count() - 1, f"{AN.label(m)}: {AN.MODES[m]['what']}", QtCore.Qt.ToolTipRole)
+        self.annotator.setToolTip("Whose vessel network the steps and the network show: the non-learning pipeline, or a\n"
+                                  "learned annotator (its own network, its learned diameter, provisional heat-map junctions).\n"
+                                  "A burst is processed with every annotator that can run here, side by side.")
+        self.annotator.activated.connect(lambda _i: self._annotator_changed())
+        top.addWidget(self.annotator)
         refresh = QtWidgets.QPushButton("⟳ Refresh")
         refresh.clicked.connect(lambda: self.refresh())
         top.addWidget(refresh)
         self.process_btn = QtWidgets.QPushButton("Process with steps")
         self.process_btn.setToolTip("Process this burst again from its frames with every step kept\n"
-                                    "(limbusmap --keep-steps; about 3 min per second of in-focus burst).\n"
+                                    "(limbusmap --keep-steps; about 3 min per second of in-focus burst),\n"
+                                    "annotated by every annotator that can run here (a few minutes more for each learned one).\n"
                                     "It runs at the lowest priority and pauses while the camera captures.")
         self.process_btn.clicked.connect(self._process_clicked)
         top.addWidget(self.process_btn)
@@ -725,8 +776,24 @@ class AnalysisTab(QtWidgets.QWidget):
             if kind == "map":
                 self.gallery = Gallery.of_map(d, self.source.currentText())
             else:
-                self.gallery = Gallery.of_burst(d, burst_dir=self._burst_dir_of(d))
+                self.gallery = Gallery.of_burst(d, burst_dir=self._burst_dir_of(d), annotator=self.annotator.currentData() or AN.DEFAULT)
+        self.annotator.setEnabled(not data or data[0] != "map")
         self._fill_steps()
+
+    def _annotator_changed(self):
+        """the same burst, step and view, as another annotator made them"""
+        g = self.gallery
+        sid = g.steps[self.index].get("id") if g is not None and g.steps and 0 <= self.index < len(g.steps) else None
+        if g is not None and g.steps and self._space(self.index) == "field" and self.view.layers.get("base") is not None:
+            self._kept_view = self.view.state()
+        self._load_source()
+        g = self.gallery
+        if sid and g is not None and g.steps:
+            ids = [e.get("id") for e in g.steps]
+            alt = STEP_COUNTERPART.get(sid)
+            k = ids.index(sid) if sid in ids else ids.index(alt) if alt in ids else None
+            if k is not None and k != self.index:
+                self.go(k)
 
     def _burst_dir_of(self, d):
         """the recorder burst folder of limbusmap's output folder <folder>/limbusmap/bursts/<name>"""
@@ -758,10 +825,12 @@ class AnalysisTab(QtWidgets.QWidget):
                 self.step_list.addItem(it)
                 self.rows.append(k)
         self.step_list.blockSignals(False)
+        kept, self._kept_view = self._kept_view, None
         self.field_state = None
         if g is not None and g.steps:
             self.index = min(self.index, len(g.steps) - 1)
-            self.go(self.index, keep_view=False)
+            self.field_state = kept
+            self.go(self.index, keep_view=kept is not None)
         else:
             self.view.message(self._empty_text())
             self.title.setText(g.label if g else "")
@@ -1027,7 +1096,7 @@ class AnalysisTab(QtWidgets.QWidget):
         self.log.clear()
         self.log.show()
         self.log.appendPlainText(f"processing {t[1]} with its steps…")
-        mt.request_bursts(t[0], [t[1]], redo=redo)
+        mt.request_bursts(t[0], [t[1]], redo=redo, annotators=[m for m in AN.LEARNED if AN.available(m)])
         self._fill_steps()
 
     def _job_line(self, ln):

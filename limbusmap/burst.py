@@ -12,6 +12,8 @@
     fit       consolidated network, continuity through crossings, junction / crossing / T-contact typing, 10 um cut,
               flow direction                                                                 -> fit/, fit.json
     stats     per-vessel statistics with the corrected speed estimator                       -> stats/
+    annotate  (optional, per learned annotator: annotators.py) the learned tracker's network from the fit's seeds,
+              learned diameter and provisional heat-map junctions, then its statistics       -> annotators/<name>/
     video     (optional) annotated playback                                                  -> <name>.mp4
 
 A step is skipped when its output exists, so an interrupted run continues where it stopped. A step that fails or is
@@ -70,8 +72,10 @@ def _rm(p):
     elif os.path.exists(p): os.remove(p)
 
 
-def process(burst_dir, d, video=False, keep=False, upto="stats", log_fn=print, keep_steps=False):
+def process(burst_dir, d, video=False, keep=False, upto="stats", log_fn=print, keep_steps=False, annotators=None, models=None, device=None):
     """Run burst_dir (a recorder burst folder) through the steps into folder d. Returns a summary dict.
+    annotators: the learned annotators (annotators.py) to annotate the burst with as well, each into
+    d/annotators/<name>/ beside the non-learning result; models: the folder of their weights; device: auto | cpu | cuda.
     keep_steps: every intermediate field and graph is also kept in d/steps/ (steps.py). A burst fitted earlier without
     them is fitted again while its residual video is still there; otherwise its preprocessing steps are made from what
     is left and the rest is reported as not kept (limbusmap --redo processes it again from its frames)."""
@@ -115,7 +119,7 @@ def process(burst_dir, d, video=False, keep=False, upto="stats", log_fn=print, k
                 _rm(j[-1]); os.makedirs(j[-1]); json.dump(dict(ok=False, error="stopped at the memory cap (5 GB for one tile)"), open(j[-1] + "/meta.json", "w"))
 
     def merge():
-        for f in ("fit", "fit.json", "merge.json", "stats"): _rm(f"{d}/{f}")      # a new field: the fit made on the old one goes
+        for f in ("fit", "fit.json", "merge.json", "stats", "annotators"): _rm(f"{d}/{f}")      # a new field: the fit made on the old one goes
         run("tiles", [d], log, threads=4, cap_gb=4.0, timeout_s=1800)
         return J("merge.json") or dict(ok=False, patches=0)
 
@@ -145,7 +149,7 @@ def process(burst_dir, d, video=False, keep=False, upto="stats", log_fn=print, k
     if keep_steps and mj.get("ok") and not os.path.exists(f"{d}/steps/pre.json"):
         timed("steps", lambda: run("steps", [d, burst_dir], log, threads=1, cap_gb=2.0, timeout_s=900))
     if keep_steps and "fit" in todo and os.path.exists(f"{d}/fit.json") and not os.path.exists(f"{d}/steps/fit.json") and os.path.exists(f"{d}/field/hvp.npy"):
-        for f in ("fit", "fit.json", "stats"): _rm(f"{d}/{f}")             # fitted without its steps: once more, recording them
+        for f in ("fit", "fit.json", "stats", "annotators"): _rm(f"{d}/{f}")             # fitted without its steps: once more, recording them
     if "fit" in todo and not os.path.exists(f"{d}/fit.json"):
         limit = 900 + 600 * mj.get("valid_px", 0) / 1e6          # a field that fits takes about 3 min per megapixel
         rc = timed("fit", lambda: run("fitfield", [d, name] + (["--keep-steps"] if keep_steps else []), log, threads=4, cores=_cores(0, 4), cap_gb=5.5, timeout_s=limit))
@@ -159,17 +163,41 @@ def process(burst_dir, d, video=False, keep=False, upto="stats", log_fn=print, k
     fj = J("fit.json"); fitted = bool(fj.get("ok") and fj.get("vessels"))
     if "stats" in todo and fitted and not os.path.exists(f"{d}/stats/vessels.csv"):
         timed("stats", lambda: run("vstats", [d, "--out", f"{d}/stats", "--name", name], log, threads=2, cap_gb=4.0, timeout_s=1800))
+    from . import annotators as AN
+    learned = [m for m in AN.expand(annotators) if m != AN.DEFAULT] if "stats" in todo else []
+    annot = {}
+    for mode in learned:
+        od = AN.out_dir(d, mode)
+        if keep_steps and AN.done(d, mode) and not os.path.exists(f"{d}/steps/fit-{mode}.json") and os.path.exists(f"{d}/field/hvp.npy"): _rm(od)
+        if fitted and not AN.done(d, mode):
+            miss = AN.missing(mode, models)
+            if miss:
+                log_fn(f"  {name}: {AN.label(mode)} not run: " + "; ".join(miss)); annot[mode] = dict(ok=False, why="; ".join(miss)); continue
+            if not os.path.exists(f"{d}/field/hvp.npy"): log_fn(f"  {name}: WARNING: {AN.label(mode)} without speeds: the residual video went after an earlier run (process the burst again, or give --keep)")
+            os.makedirs(od, exist_ok=True)
+            args = [d, name, "--annotator", mode] + (["--keep-steps"] if keep_steps else []) + (["--models", models] if models else []) + (["--device", device] if device else [])
+            rc = timed(f"annotate:{mode}", lambda: run("annotate", args, log, threads=min(4, THREADS), cores=_cores(0, min(4, THREADS)), cap_gb=4.0, timeout_s=1800 + 900 * mj.get("valid_px", 0) / 1e6))
+            if not AN.done(d, mode):
+                why = {"memory": "stopped at 4 GB of memory", "time": "stopped at its time limit"}.get(rc, f"ended without a result (exit {rc})")
+                json.dump(dict(name=name, ok=False, annotator=mode, why=why), open(f"{od}/fit.json", "w"), indent=1)
+        aj = J(os.path.relpath(f"{od}/fit.json", d)) if AN.done(d, mode) else {}
+        if aj.get("ok") and not os.path.exists(f"{od}/stats/vessels.csv"):
+            timed(f"stats:{mode}", lambda: run("vstats", [od, "--out", f"{od}/stats", "--name", name, "--field", d], log, threads=2, cap_gb=4.0, timeout_s=1800))
+        if mode not in annot: annot[mode] = dict(ok=bool(aj.get("ok")), why=aj.get("why"), vessels=aj.get("vessels"), device=aj.get("device"), t_s=aj.get("t_s"),
+                                                 stats=os.path.exists(f"{od}/stats/vessels.csv"))
+    annotated = all(not AN.done(d, m) or J(os.path.relpath(f"{AN.out_dir(d, m)}/fit.json", d)).get("ok") is False or os.path.exists(f"{AN.out_dir(d, m)}/stats/vessels.csv") for m in learned)
     if "video" in todo and mj.get("ok") and not os.path.exists(f"{d}/video.json"):
         if os.path.exists(f"{d}/field/stab8.npy"): timed("video", lambda: run("playback", [d, name], log, threads=2, cap_gb=3.0, timeout_s=1800))
         else: log_fn(f"  {name}: WARNING: no playback: its stabilised frames went after an earlier run without --video; delete {d} to process the burst again from its frames, or give --video (or --keep) on the first run")
     if not keep and (fj or not mj.get("ok", True)):              # the large intermediates go once the fit is through
         _rm(f"{d}/raw.npy"); _rm(f"{d}/patches")
         if not video or os.path.exists(f"{d}/video.json"): _rm(f"{d}/field/stab8.npy")
-        if os.path.exists(f"{d}/stats/vessels.csv") or not fitted: _rm(f"{d}/field/hvp.npy")      # the residual video: GBs; the map needs maps.npz, fit/ and stats/
+        if (os.path.exists(f"{d}/stats/vessels.csv") and annotated) or not fitted: _rm(f"{d}/field/hvp.npy")      # the residual video: GBs; the map needs maps.npz, fit/ and stats/
     no_stats = "stats" in todo and fitted and not os.path.exists(f"{d}/stats/vessels.csv")
     out = dict(name=name, ok=bool(fj.get("ok")), why=fj.get("why") or mj.get("why"), warning="no per-vessel statistics (speeds, diameters): the stats step did not finish" if no_stats else None, t_s=round(time.time() - t0, 1), steps_s=times,
                span_s=plan.get("span_s"), fps=plan.get("fps"), vessels=fj.get("vessels"), field_mm2=fj.get("field_mm2"),
                peak_gb=max([fj.get("peak_gb") or 0.0] + list(PEAKS.get(log, {}).values())))
+    if annot: out["annotators"] = annot
     prev = J("burst.json"); prev_t = prev.get("steps_s", {}) if prev else {}
     out["steps_s"] = dict(prev_t, **times); out["step_peak_gb"] = dict(prev.get("step_peak_gb", {}) if prev else {}, **PEAKS.get(log, {}))
     out["peak_gb"] = max([out["peak_gb"]] + list(out["step_peak_gb"].values()))

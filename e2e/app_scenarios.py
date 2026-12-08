@@ -33,7 +33,8 @@ amount, through the app's own grab thread, preview, writers and analysis:
   analysis     Find vessels on the Review tab runs limbusmap on a burst
                (a burst recorded meanwhile drops no frame) and draws its
                network; the Analysis tab pages through every step of it,
-               keeping the view from step to step
+               keeping the view from step to step, and its annotator choice
+               says the burst was not annotated by a learned annotator
   camera       if a Basler camera is plugged in: it connects through pylon and
                records a short video and burst (skipped otherwise)
   closing      the window closes, leaving no process behind
@@ -1058,6 +1059,17 @@ def find_and_page(rv, mt, at):
     check(abs(t1_.m11() - t0_.m11()) < 1e-9 and abs(c1.x() - c0.x()) < 2 and abs(c1.y() - c0.y()) < 2,
           "paging keeps the zoom and the place")
     shot(win, "analysis_steps")
+    # Find vessels runs the non-learning pipeline only: a learned annotator says the burst is not annotated by it
+    k = at.annotator.findData("learned-lifelike")
+    at.annotator.setCurrentIndex(k)
+    at._annotator_changed()
+    pump(0.2)
+    check(at.gallery is not None and not at.gallery.steps and "not been annotated" in (at.gallery.why or ""),
+          "the annotator choice says a burst was not annotated by a learned annotator", at.gallery.why if at.gallery else "")
+    at.annotator.setCurrentIndex(0)
+    at._annotator_changed()
+    pump(0.2)
+    check(at.gallery is not None and len(at.gallery.steps) == len(g.steps), "back to the non-learning pipeline's steps")
 
 
 @step("closing")

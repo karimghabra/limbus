@@ -21,6 +21,10 @@ def main(argv=None):
     ap.add_argument("--keep-steps", action="store_true", help="also keep every intermediate field and graph of each burst's processing, for a look (OUT/bursts/<burst>/steps/)")
     ap.add_argument("--no-map", action="store_true", help="process the bursts only (each one's network and statistics), without registering them into a map")
     ap.add_argument("--redo", action="store_true", help="process the chosen bursts again from their frames (their earlier outputs are deleted first; a playback one had is made again)")
+    ap.add_argument("--annotator", action="append", metavar="NAME", help="also annotate each burst with a learned annotator, beside the non-learning network (default): "
+                    "learned-initial, learned-lifelike, or all; may be given more than once. Needs torch and the weights (models/README.md)")
+    ap.add_argument("--models", metavar="FOLDER", help="folder of the learned annotators' weights (default: LIMBUS_MODELS, else models/ of the repository)")
+    ap.add_argument("--device", choices=("auto", "cpu", "cuda"), help="where the learned annotators run (default auto: the graphics card when it has room, else the processor)")
     ap.add_argument("--threads", type=int, default=6, help="thread budget for the whole run (default 6)")
     ap.add_argument("--protocol", action="store_true", help="print the recording protocol for a map and stop")
     a = ap.parse_args(argv)
@@ -30,6 +34,10 @@ def main(argv=None):
     if a.protocol:
         print(protocol_text()); return 0
     if not a.session: ap.error("SESSION_DIR is needed (or --protocol)")
+    from . import annotators as AN
+    try: AN.expand(a.annotator)
+    except ValueError as e: ap.error(str(e))
+    if a.models: a.models = os.path.abspath(a.models)
     os.environ["LIMBUSMAP_THREADS"] = str(max(1, a.threads))
     for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"): os.environ.setdefault(k, "2")
     import cv2; cv2.setNumThreads(2)
@@ -38,8 +46,11 @@ def main(argv=None):
     out = os.path.abspath(a.out or os.path.join(a.session, "limbusmap")); os.makedirs(out, exist_ok=True)
     log = S.Log(os.path.join(out, "run.log")); log(f"=== limbusmap {'quick' if a.quick is not None else 'bursts' if a.no_map else 'full'} run {time.strftime('%Y-%m-%d %H:%M:%S')} -> {out}")
     if a.quick is not None: S.run_quick(a.session, out, burst=a.quick or None, show=a.show, log=log)
-    elif a.no_map: S.run_bursts(a.session, out, names=a.bursts, video=a.video, keep=a.keep, log=log, keep_steps=a.keep_steps, redo=a.redo)
-    else: S.run_full(a.session, out, names=a.bursts, video=a.video, keep=a.keep, log=log, keep_steps=a.keep_steps, redo=a.redo)
+    else:
+        kw = dict(names=a.bursts, video=a.video, keep=a.keep, log=log, keep_steps=a.keep_steps, redo=a.redo, annotators=a.annotator, models=a.models, device=a.device)
+        for m in AN.expand(a.annotator):
+            if AN.missing(m, a.models): log(f"WARNING: {AN.label(m)} cannot run: " + "; ".join(AN.missing(m, a.models)))
+        S.run_bursts(a.session, out, **kw) if a.no_map else S.run_full(a.session, out, **kw)
     return 0
 
 
