@@ -825,12 +825,12 @@ class AnalysisTab(QtWidgets.QWidget):
                 self.step_list.addItem(it)
                 self.rows.append(k)
         self.step_list.blockSignals(False)
+        kept, self._kept_view = self._kept_view, None
         self.field_state = None
         if g is not None and g.steps:
             self.index = min(self.index, len(g.steps) - 1)
-            keep = self._kept_view is not None
-            self.field_state, self._kept_view = self._kept_view, None
-            self.go(self.index, keep_view=keep)
+            self.field_state = kept
+            self.go(self.index, keep_view=kept is not None)
         else:
             self.view.message(self._empty_text())
             self.title.setText(g.label if g else "")

@@ -109,7 +109,7 @@ def learned_output(d, F, R, V, mode="learned-lifelike"):
     pickle.dump(R, open(os.path.join(od_dir, "fit", "resolved.pkl"), "wb")); pickle.dump(V, open(os.path.join(od_dir, "fit", "vessels.pkl"), "wb"))
     ST.write_network(od_dir, R, V, FPS, (H, W), annotator=mode)
     yy, xx = np.mgrid[0:H, 0:W]; q = np.stack([np.zeros((H, W)), np.exp(-((xx - 100) ** 2 + (yy - 80) ** 2) / 20.0), np.exp(-((xx - 207) ** 2 + (yy - 100) ** 2) / 20.0)]).astype(np.float32)
-    D = dict(lumen={v["id"]: v["d_learned_raw_um"] for v in V}, column={}, queries=len(V), views=2)
+    D = dict(lumen={v["id"]: v["d_learned_raw_um"] for v in V}, column={}, queries=len(V), views=2, step=24)
     rec = ST.Recorder(d, annotator=mode)
     seeds = [dict(p=np.asarray(v["path"][len(v["path"]) // 2], float)) for v in V]
     paths = {k: os.path.join("models", f) for k, f in AN.MODES[mode]["models"].items()}

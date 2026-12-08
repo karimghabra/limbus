@@ -177,4 +177,4 @@ def vessel_diameters(model, S, M, vessel_of_edge, device="cpu", tta=8):
     for v, ks in by.items():
         w = [max(M[k]["Lc"], 1.0) for k in ks]
         lum[v] = TH.wmedian([pl[k] for k in ks], w); col[v] = TH.wmedian([pc[k] for k in ks], w)
-    return dict(lumen=lum, column=col, piece_lumen=pl, queries=len(smp), views=min(tta, len(TTA)))
+    return dict(lumen=lum, column=col, piece_lumen=pl, queries=len(smp), views=min(tta, len(TTA)), step=EDGE_STEP)

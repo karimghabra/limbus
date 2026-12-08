@@ -539,7 +539,7 @@ class Recorder:
         v.save(self.f_learned("v_learned_diameter.json"))
         dls = [x for x in D["lumen"].values() if np.isfinite(x)]
         self.E["learned_diameter"] = entry("learned_diameter", vectors=[dict(file=f"{self.annotator}_v_learned_diameter.json", label="vessels by learned / fitted diameter")], background=True,
-                                           params={"model": files["diameter"], "given below (µm, fitted)": AN.LEARNED_D_MAX_UM, "views averaged": D.get("views"), "query every (px)": 24},
+                                           params={"model": files["diameter"], "given below (µm, fitted)": AN.LEARNED_D_MAX_UM, "views averaged": D.get("views"), "query every (px)": D.get("step")},
                                            stats={"queries": D.get("queries"), "vessels with a learned diameter": len(ratios), "median learned / fitted": round(float(np.median(ratios)), 2) if ratios else None,
                                                   "median learned (µm), all vessels": round(float(np.median(dls)), 1) if dls else None})
 
