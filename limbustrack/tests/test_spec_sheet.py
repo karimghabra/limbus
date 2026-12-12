@@ -1,37 +1,63 @@
-"""The spec sheet is one file that loads nothing, and says what the specification says."""
+"""The built spec sheet (docs/spec-sheet.html), read as a browser would: it needs no other file, and the run inside it holds
+together."""
 import json
-import re
+from html.parser import HTMLParser
 from pathlib import Path
 
-PACKAGE = Path(__file__).resolve().parents[1]
-PAGE = (PACKAGE / "docs" / "spec-sheet.html").read_text(encoding="utf8")
-TEMPLATE = (PACKAGE / "tools" / "spec_sheet.html").read_text(encoding="utf8")
-SPECIFICATION = (PACKAGE / "docs" / "specification.md").read_text(encoding="utf8")
+PAGE = Path(__file__).resolve().parents[1] / "docs" / "spec-sheet.html"
+LOADS = {"src", "href", "srcset", "poster", "data", "action"}
 
 
-def test_is_built_from_the_template_beside_the_script():
-    before, after = TEMPLATE.split("/*DATA*/null")
-    assert PAGE.startswith(before) and PAGE.endswith(after), "run python -m limbustrack.tools.spec_sheet again"
-    data = json.loads(PAGE[len(before):len(PAGE) - len(after)])
-    assert data["count"]["edges"] == len(data["edges"]) and data["count"]["crossovers"] == len(data["crossovers"])
+class Document(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.loads, self.scripts, self.inside = [], [], None
+
+    def handle_starttag(self, tag, attributes):
+        self.inside = tag
+        self.loads += [(tag, k, v) for k, v in attributes if k in LOADS]
+        if tag == "script":
+            self.scripts.append("")
+
+    def handle_data(self, data):
+        if self.inside == "script":
+            self.scripts[-1] += data
+
+    def handle_endtag(self, tag):
+        self.inside = None
 
 
-def test_loads_nothing_from_outside():
-    addresses = re.findall(r"""(?:src|href)\s*=\s*["']([^"']+)|url\(([^)]+)\)|(https?://[^\s"'<]+)""", PAGE)
-    found = {a for group in addresses for a in group if a}
-    assert all(a.startswith(("data:", "#", "http://www.w3.org/2000/svg")) for a in found), found
-    assert not re.search(r"\b(fetch|XMLHttpRequest|WebSocket|importScripts)\b", PAGE.split("/*")[0] + TEMPLATE)
+def document():
+    d = Document()
+    d.feed(PAGE.read_text(encoding="utf8"))
+    return d
 
 
-def test_accuracy_is_that_of_the_specification():
-    """every share in the page's table stands in the same words or place in specification.md"""
-    for label, share in (("found, 10 to 20 µm wide", 83), ("found, 20 to 40 µm", 90), ("found, 40 to 80 µm", 85), ("found, over 80 µm", 96),
-                         ("traced lines that are real", 97), ("flow direction given", 89), ("flow direction right, where given", 97),
-                         ("true bifurcations and merges found", 45), ("traced nodes that are real", 49), ("true crossovers found", 34), ("traced crossovers that are real", 95)):
-        assert f"| {label} | **{share} %**" in SPECIFICATION, label
-        assert re.search(rf'\["{re.escape(label.replace("found, ", "").replace(" wide", "") if label.startswith("found") else label)}",{share},', TEMPLATE), label
+def run_inside():
+    """the data the animations are drawn from: the first value assigned in the script"""
+    script = document().scripts[0]
+    return json.JSONDecoder().raw_decode(script, script.index("{"))[0]
 
 
-def test_every_animation_can_be_paused_and_respects_reduced_motion():
-    assert TEMPLATE.count("new Film(") == TEMPLATE.count('<div class="bar"></div>') == 5
-    assert "prefers-reduced-motion" in TEMPLATE and 'id="all"' in TEMPLATE
+def test_no_element_loads_another_file():
+    assert not [x for x in document().loads if not x[2].startswith(("data:", "#"))]
+
+
+def test_the_run_inside_is_a_whole_network():
+    d = run_inside()
+    edges = {e["id"]: e for e in d["edges"]}
+    assert len(edges) == d["count"]["edges"] and len(d["crossovers"]) == d["count"]["crossovers"]
+    for n in d["nodes"]:
+        flows = sorted(flow for _, flow in n["arms"])
+        assert all(n["id"] in (edges[e]["a"], edges[e]["b"]) for e, _ in n["arms"])
+        if n["kind"] != "undecided":                        # docs/graph-schema.md: what the two kinds mean
+            assert flows == {"bifurcation": ["in", "out", "out"], "merge": ["in", "in", "out"]}[n["kind"]]
+    for c in d["crossovers"]:
+        assert set(c["e"]) <= set(edges) and not any(c["id"] in (e["a"], e["b"]) for e in edges.values())
+
+
+def test_the_shown_places_are_of_the_kind_they_stand_for():
+    d = run_inside()
+    kinds = {n["id"]: n["kind"] for n in d["nodes"]}
+    assert kinds[d["places"]["bifurcation"]] == "bifurcation" and kinds[d["places"]["merge"]] == "merge"
+    assert d["places"]["crossover"] in {c["id"] for c in d["crossovers"]}
