@@ -44,8 +44,9 @@ later from where it was closed.
   recordings go to a practice folder beside the recordings folder
   (`practice\recordings`; installed: `Documents\LIMBUS\practice`), and each
   burst's `manifest.json` says `"practice": true`. A patient session that was
-  open comes back when the tutorial is closed. A recording that is running
-  when it is opened or closed is not touched.
+  open comes back when the tutorial is closed, and a map still being built
+  from practice bursts is cancelled. A recording that is running when it is
+  opened or closed is not touched.
 - **No camera needed.** A drawn practice picture can stand in for one. It
   reacts to the exposure controls and has a focus slider.
 - **No pedal needed.** A button can be held in its place.
@@ -76,7 +77,8 @@ step needs.
    records and the pedal's "b" never lands in LIMBUS's fields. In other
    programs the pedal still types its letter; if that matters, program it
    to send an unused key such as F13 with the pedal maker's tool. Pressing
-   the pedal during a tapped-on recording stops it. Known pedals are
+   the pedal during a tapped-on recording stops it. While a dialog is open
+   the pedal does not start a recording. Known pedals are
    listed in `foot_pedal.py` (`PEDAL_IDS`). Another model can be added in
    the tutorial's foot pedal step (**My pedal is not found**): press the
    pedal, then the keyboard's space bar, so that LIMBUS can tell them

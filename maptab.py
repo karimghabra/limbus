@@ -1411,15 +1411,25 @@ class MapTab(QtWidgets.QWidget):
             self.job.cancel()
         self._update_buttons()
 
-    def drop_quick_maps(self, folder):
-        """no quick map of a burst inside `folder` left waiting or running
-        (the tutorial's practice bursts, once it is closed)"""
+    def drop_jobs(self, folder):
+        """no job on a session inside `folder` left waiting, held or running
+        (the tutorial's practice sessions, once it is closed); a job on any
+        other folder goes on"""
         root = os.path.normcase(os.path.abspath(folder)) + os.sep
-        if self.pending_quick and os.path.normcase(self.pending_quick).startswith(root):
+
+        def within(path):
+            return os.path.normcase(os.path.abspath(path) + os.sep).startswith(root)
+
+        if self.pending_quick and within(self.pending_quick):
             self.pending_quick = None
-        job = self.job
-        if job is not None and job.kind == "quick" and os.path.normcase(os.path.abspath(job.args[0]) + os.sep).startswith(root):
-            job.cancel()
+        dropped = [p for p in self.pending_bursts if within(p[0])]
+        self.pending_bursts = [p for p in self.pending_bursts if not within(p[0])]
+        for burst_folder, names, _ in dropped:
+            self.bursts_done.emit(burst_folder, names, -1)
+        for job in (self.held, self.job):
+            if job is not None and within(job.args[0]):
+                job.cancel()
+        self._update_buttons()
 
     def _poll(self):
         """keep a running job out of the camera's way, and start what waits"""

@@ -5034,12 +5034,15 @@ class MainWindow(QtWidgets.QMainWindow):
             return                        # the tutorial's press-and-hold exercise
         if not self.record_btn.isEnabled():
             return                        # no camera yet, or still saving
-        self.record_btn.setDown(True)
         if self.recording:
             # a capture the button latched on: the pedal ends it
+            self.record_btn.setDown(True)
             self._pedal_action = None
             self._toggle_record()
             return
+        if QtWidgets.QApplication.activeModalWidget() is not None:
+            return                        # a dialog is asking something: its answer comes first
+        self.record_btn.setDown(True)
         self._toggle_record()
         self._pedal_action = "started" if self.recording else None
 

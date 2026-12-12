@@ -237,7 +237,7 @@ class Practice:
         if self.box.active():
             self.box.end_session()
         before, mt = self._before, self.win.map_tab
-        mt.drop_quick_maps(self.root)
+        mt.drop_jobs(self.root)
         self.win.review.clear()
         self.box._set_output(before["output"])
         if before["session"]:

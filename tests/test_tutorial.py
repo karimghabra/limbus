@@ -22,6 +22,7 @@ sys.path.insert(0, REPO)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import camera_recorder as cr  # noqa: E402
 import foot_pedal  # noqa: E402
+import maptab  # noqa: E402
 from PyQt5 import QtCore, QtTest, QtWidgets  # noqa: E402
 from test_sharpness_overlay import StandInCamera, pump, scene, wait_for  # noqa: E402
 from tutorial import steps as S  # noqa: E402
@@ -272,6 +273,76 @@ def test_a_patients_session_is_set_aside_and_comes_back(desk):
         assert "practice" not in json.load(f)
 
 
+class SleepingJob(maptab.MapJob):
+    """A limbusmap run that takes ten minutes: a real process, of this test's
+    own, so that cancelling it and waiting for it are the real ones."""
+
+    def start(self):
+        proc = QtCore.QProcess(self)
+        proc.finished.connect(self._finished)
+        self.proc = proc
+        self.t_start = maptab.time.time()
+        proc.start(sys.executable, ["-c", "import time; time.sleep(600)"])
+        assert proc.waitForStarted(10000)
+
+
+def map_ready(desk, win):
+    """The Map tab can run its jobs, and they are the sleeping ones."""
+    desk.monkeypatch.setattr(maptab, "MapJob", SleepingJob)
+    win.map_tab.env = None
+    return win.map_tab
+
+
+def session_with_a_burst(desk, code):
+    desk.new_session(code)
+    session = desk.win.map_tab.session_box.session
+    burst = os.path.join(session, "burst_001")
+    os.makedirs(burst)
+    return session, burst
+
+
+def test_closing_it_stops_every_map_of_the_practice_session(desk):
+    win, tour = desk.start()
+    mt = map_ready(desk, win)
+    patient, _ = session_with_a_burst(desk, "PATIENT-7")
+    desk.click(tour.button)
+    practice, burst = session_with_a_burst(desk, "TRY")
+    assert practice.startswith(desk.practice) and mt.folder == practice
+    mt.build_full()                                     # the Map step's "Build the full map"
+    full = mt.job
+    assert full.kind == "full" and full.running()
+    mt.request_quick(burst)                             # held behind it, or waiting for it
+    mt.request_bursts(practice, ["burst_001"])
+    started = [j for j in (mt.job, mt.held) if j is not None]
+    assert full in started
+
+    desk.click(tour.close_btn)
+    assert not any(j.running() for j in started), "a practice map is still being built"
+    assert mt.idle() and mt.pending_quick is None and not mt.pending_bursts
+    assert mt.folder == patient and mt.session_box.session == patient and win.output_dir == patient
+    desk.wait(1.0)                                      # nothing of it comes back at the next poll
+    assert mt.idle() and mt.folder == patient
+
+
+def test_closing_it_leaves_a_patients_map_running(desk):
+    win, tour = desk.start()
+    mt = map_ready(desk, win)
+    patient, _ = session_with_a_burst(desk, "PATIENT-7")
+    mt.build_full()
+    full = mt.job
+    assert full.running()
+    desk.click(tour.button)
+    practice, burst = session_with_a_burst(desk, "TRY")
+    mt.request_quick(burst)
+    mt.request_bursts(practice, ["burst_001"])
+
+    desk.click(tour.close_btn)
+    desk.wait(1.0)
+    assert full.running() and mt.job is full and mt.held is None, "the patient's map was stopped"
+    assert mt.pending_quick is None and not mt.pending_bursts
+    assert mt.folder == patient and mt.session_box.session == patient and win.output_dir == patient
+
+
 def test_opening_or_closing_it_never_touches_a_running_recording(desk):
     desk.plug_in_camera()
     win, tour = desk.start()
@@ -366,6 +437,55 @@ def test_the_pedal_stops_a_running_recording_even_during_the_exercise(desk):
     desk.wait(0.5)
     desk.hold_pedal(0.2)
     assert not win.recording and not tour.extra.seen_press
+
+
+def test_the_pedal_starts_nothing_while_a_dialog_is_open(desk):
+    desk.plug_in_camera()
+    win, tour = desk.start()
+    assert desk.live()
+    win.pedal._known[PEDAL] = True
+    win.pedal._add(PEDAL)
+    dialog = QtWidgets.QDialog(win)                     # as New…, Continue… and the folder dialogs are
+    dialog.setModal(True)
+    dialog.show()
+    desk.wait(0.2)
+    desk.hold_pedal(0.6)
+    desk.wait(0.5)
+    assert not win.recording and not bursts(desk.work), "a recording started behind the dialog"
+    dialog.close()
+    desk.wait(0.2)
+    desk.pedal(True)
+    assert win.recording
+    desk.wait(0.6)
+    desk.pedal(False)
+    assert desk.until(lambda: not win.map_tab.capturing(), 60)
+    assert len(bursts(desk.recordings)) == 1
+
+
+def test_letting_the_pedal_go_stops_the_recording_under_a_dialog(desk):
+    desk.plug_in_camera()
+    win, tour = desk.start()
+    assert desk.live()
+    win.pedal._known[PEDAL] = True
+    win.pedal._add(PEDAL)
+    desk.pedal(True)
+    assert win.recording
+    desk.wait(0.6)
+    dialog = QtWidgets.QDialog(win)
+    dialog.setModal(True)
+    dialog.show()
+    desk.wait(0.2)
+    desk.pedal(False)
+    assert not win.recording, "the foot is off the pedal and it still records"
+    assert desk.until(lambda: not win.map_tab.capturing() and win.record_btn.isEnabled(), 60)
+    win._record_pressed()
+    win._record_released()                              # tapped on, then a dialog opens over it
+    assert win.recording
+    desk.wait(0.6)
+    desk.hold_pedal(0.2)
+    assert not win.recording, "the pedal could not end a recording under a dialog"
+    dialog.close()
+    assert desk.until(lambda: not win.map_tab.capturing(), 60)
 
 
 def test_the_mouse_stands_in_for_a_pedal(desk):
