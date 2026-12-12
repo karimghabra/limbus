@@ -1,5 +1,6 @@
 # Captured data — subject images and video stay off the repo
 recordings/
+/practice/
 *.mp4
 *.mkv
 *.png

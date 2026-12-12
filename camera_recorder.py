@@ -32,6 +32,8 @@ import numpy as np
 import cv2
 from PyQt5 import QtCore, QtGui, QtWidgets
 
+import foot_pedal
+
 try:
     import tifffile
     HAVE_TIFFFILE = True
@@ -40,6 +42,8 @@ except ImportError:
 
 import maptab  # noqa: E402  the patient session and the Map tab (limbusmap)
 import analysistab  # noqa: E402  the Analysis tab, and the Review tab's vessel network (limbusmap)
+from tutorial import practice  # noqa: E402  the tutorial's practice folder and stand-in camera
+from tutorial.tour import Tour  # noqa: E402  the guided tutorial
 
 # The pylon installer sets GENICAM_GENTL64_PATH so every process loads its
 # GenTL producers, including one for CoaXPress frame grabbers. That DLL needs
@@ -1513,6 +1517,8 @@ class AravisCamera:
 
 def make_backend(desc):
     want12 = desc.get("want12", False)
+    if practice.is_practice(desc):
+        return desc["camera"]
     if desc["type"] == "pylon":
         if not HAVE_PYLON:
             raise RuntimeError("pypylon is not installed.")
@@ -2708,7 +2714,7 @@ class ReviewTab(QtWidgets.QWidget):
         refresh = QtWidgets.QPushButton("⟳ Refresh")
         refresh.clicked.connect(lambda: self.refresh())
         buttons.addWidget(refresh)
-        browse = QtWidgets.QPushButton("Open…")
+        self.browse_btn = browse = QtWidgets.QPushButton("Open…")
         browse.clicked.connect(self._browse)
         buttons.addWidget(browse)
 
@@ -2921,6 +2927,22 @@ class ReviewTab(QtWidgets.QWidget):
             self.refresh()
 
     # ---- loading and playback ---------------------------------------------
+    def clear(self, text="Nothing selected yet."):
+        """No capture in view, and the reason."""
+        self._stop()
+        if self.source is not None and hasattr(self.source, "close"):
+            self.source.close()
+        self.source = None
+        self.view_stack.setCurrentWidget(self.view)
+        self.view.setPixmap(QtGui.QPixmap())
+        self.view.setText(text)
+        self._fill(self.info_form, [])
+        self._fill(self.frame_form, [])
+        self.play_btn.setEnabled(False)
+        self.slider.setEnabled(False)
+        self.counter.setText("—")
+        self._load_result()
+
     def load(self, path):
         self._stop()
         if self.source is not None and hasattr(self.source, "close"):
@@ -2929,15 +2951,7 @@ class ReviewTab(QtWidgets.QWidget):
             self.source = (BurstSource(path) if os.path.isdir(path)
                            else VideoSource(path))
         except Exception as exc:
-            self.source = None
-            self.view.setPixmap(QtGui.QPixmap())
-            self.view.setText(str(exc))
-            self._fill(self.info_form, [])
-            self._fill(self.frame_form, [])
-            self.play_btn.setEnabled(False)
-            self.slider.setEnabled(False)
-            self.counter.setText("—")
-            self._load_result()
+            self.clear(str(exc))
             return
         count = len(self.source)
         self.index = 0
@@ -3954,6 +3968,8 @@ class MainWindow(QtWidgets.QMainWindow):
     live_state = QtCore.pyqtSignal(str, str)
     # from the focus overlay's worker thread: a SharpnessResult
     sharpness_ready = QtCore.pyqtSignal(object)
+    # a burst or video is on disk: {"path", "kind", "frames", "seconds"}
+    capture_saved = QtCore.pyqtSignal(dict)
 
     def __init__(self):
         super().__init__()
@@ -3991,9 +4007,22 @@ class MainWindow(QtWidgets.QMainWindow):
         self.output_dir = DEFAULT_OUTPUT_DIR
         os.makedirs(self.output_dir, exist_ok=True)
 
+        # A USB foot pedal records for as long as it is held down, like
+        # holding the Record button, so both hands stay free
+        self.pedal = foot_pedal.FootPedal(self)
+        self.pedal.set_models(
+            app_settings().value("pedal/models", "", type=str).split(","))
+        self.pedal.pressed.connect(self._pedal_pressed)
+        self.pedal.released.connect(self._pedal_released)
+        self.pedal.present_changed.connect(
+            lambda _: self._record_mode_changed())
+        self._pedal_action = None
+
         self._build_ui()
         self._record_mode_changed()
         self._refresh_cameras(auto_connect=True)
+        # once the window exists: Windows delivers the pedal's input to it
+        QtCore.QTimer.singleShot(0, lambda: self.pedal.start(self))
 
         self.status_timer = QtCore.QTimer(self)
         self.status_timer.timeout.connect(self._update_status)
@@ -4002,7 +4031,6 @@ class MainWindow(QtWidgets.QMainWindow):
     # ---- UI construction ----------------------------------------------------
     def _build_ui(self):
         self.tabs = QtWidgets.QTabWidget()
-        self.setCentralWidget(self.tabs)
         central = QtWidgets.QWidget()
         self.tabs.addTab(central, "Camera")
         self.review = ReviewTab(self)
@@ -4012,6 +4040,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.review.attach_map(self.map_tab)
         self.analysis_tab = analysistab.AnalysisTab(self)
         self.tabs.addTab(self.analysis_tab, "Analysis")
+        # the guided tutorial: its panel sits beside the tabs, and its button
+        # in their top right corner
+        self.tour = Tour(self, DEFAULT_OUTPUT_DIR, app_settings)
+        self.setCentralWidget(self.tour.around(self.tabs))
         # keep group-box titles clear of their content with large fonts
         self.setStyleSheet(
             "QGroupBox { font-weight: bold; margin-top: 1.2em; }"
@@ -4054,11 +4086,11 @@ class MainWindow(QtWidgets.QMainWindow):
             QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.camera_combo.setMinimumContentsLength(14)
         self.camera_combo.activated.connect(self._camera_chosen)
-        refresh = QtWidgets.QPushButton("⟳")
-        refresh.setToolTip("Look for cameras again")
-        refresh.clicked.connect(lambda: self._refresh_cameras())
+        self.refresh_btn = QtWidgets.QPushButton("⟳")
+        self.refresh_btn.setToolTip("Look for cameras again")
+        self.refresh_btn.clicked.connect(lambda: self._refresh_cameras())
         cam_row.addWidget(self.camera_combo, stretch=1)
-        cam_row.addWidget(refresh)
+        cam_row.addWidget(self.refresh_btn)
         side.addLayout(cam_row)
 
         self.camera_label = QtWidgets.QLabel("No camera")
@@ -4075,7 +4107,8 @@ class MainWindow(QtWidgets.QMainWindow):
             "QPushButton:disabled {background-color: #666666;}")
         self.record_btn.setToolTip(
             "Hold down to capture for as long as you hold.\n"
-            "Or tap once to start, and tap again to stop.")
+            "Or tap once to start, and tap again to stop.\n"
+            "A USB foot pedal works too: hold it down to capture.")
         self.record_btn.pressed.connect(self._record_pressed)
         self.record_btn.released.connect(self._record_released)
         self.record_btn.setEnabled(False)
@@ -4160,7 +4193,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._build_focus_box(side)
 
         # settings
-        settings = QtWidgets.QGroupBox("Camera settings")
+        settings = self.settings_box = QtWidgets.QGroupBox("Camera settings")
         form = QtWidgets.QFormLayout(settings)
         side.addWidget(settings)
 
@@ -4414,7 +4447,7 @@ class MainWindow(QtWidgets.QMainWindow):
         out_layout = QtWidgets.QHBoxLayout(out_box)
         self.out_edit = QtWidgets.QLineEdit(self.output_dir)
         self.out_edit.setReadOnly(True)
-        browse = QtWidgets.QPushButton("…")
+        self.browse_btn = browse = QtWidgets.QPushButton("…")
         browse.clicked.connect(self._choose_folder)
         open_btn = QtWidgets.QPushButton("Open")
         open_btn.clicked.connect(self._open_folder)
@@ -4440,29 +4473,54 @@ class MainWindow(QtWidgets.QMainWindow):
         scroll.setFixedWidth(width + 20)  # room for the scrollbar
 
     # ---- camera hookup ------------------------------------------------------
-    def _refresh_cameras(self, auto_connect=True):
+    def _refresh_cameras(self, auto_connect=True, prefer=None):
+        """Look for cameras and connect the first, or the first of type
+        `prefer`. While the tutorial stands in for a camera, its practice
+        picture is in the list too, last."""
         self.cameras = list_cameras()
+        if self.tour.practice.camera is not None:
+            self.cameras.append(dict(practice.DESCRIPTOR, camera=self.tour.practice.camera))
         self.camera_combo.blockSignals(True)
         self.camera_combo.clear()
         for c in self.cameras:
             self.camera_combo.addItem(c["label"])
         self.camera_combo.blockSignals(False)
         if not self.cameras:
+            if practice.is_practice(getattr(self, "_last_descriptor", None)):
+                self._disconnect_camera()       # the practice picture is gone
             self.preview.setText(
                 "No camera found.\n\nPlug in a camera and press ⟳.")
             self.camera_label.setText("No camera")
             return
         if auto_connect:
-            self.camera_combo.setCurrentIndex(0)
-            self._connect_camera(self.cameras[0])
+            index = next((i for i, c in enumerate(self.cameras) if c["type"] == prefer), 0)
+            self.camera_combo.setCurrentIndex(index)
+            self._connect_camera(self.cameras[index])
 
     def _camera_chosen(self, index):
         if 0 <= index < len(self.cameras):
             self._connect_camera(self.cameras[index])
 
+    def _disconnect_camera(self):
+        """Back to having no camera."""
+        if self.recording:
+            self._toggle_record()
+        self.tour.practice.connecting(None)
+        self._live_stop("Waiting for the camera…" if self.live_check.isChecked() else None)
+        if self.cam_thread:
+            self.cam_thread.shutdown()
+            # a preview still on its way from the thread is not shown any more
+            self.cam_thread.frame_ready.disconnect(self._show_frame)
+        self.cam_thread = self._cam_info = self._last_descriptor = None
+        self._sharp_result = None
+        self.preview.setPixmap(QtGui.QPixmap())
+        for button in (self.record_btn, self.snapshot_btn, self.burst_btn):
+            button.setEnabled(False)
+
     def _connect_camera(self, descriptor):
         if self.recording:
             self._toggle_record()
+        self.tour.practice.connecting(descriptor)
         # the frames may change size: the stabilizer starts again on the
         # new camera's first frames
         self._live_stop("Waiting for the camera…" if self.live_check.isChecked() else None)
@@ -4791,7 +4849,7 @@ class MainWindow(QtWidgets.QMainWindow):
     # ---- focus overlay ----------------------------------------------------------
     def _build_focus_box(self, side):
         settings = app_settings()
-        box = QtWidgets.QGroupBox("Focus overlay")
+        box = self.focus_box = QtWidgets.QGroupBox("Focus overlay")
         lay = QtWidgets.QVBoxLayout(box)
         self.focus_check = QtWidgets.QCheckBox("Show sharpness colours  (F)")
         self.focus_check.setToolTip(
@@ -4934,6 +4992,17 @@ class MainWindow(QtWidgets.QMainWindow):
             return None
         return r
 
+    def best_sharpness(self):
+        """The sharpest region's score on the absolute scale, whichever scale
+        the colours use; None while nothing can be judged."""
+        r = self._current_sharpness()
+        if r is None or r.best_cell is None:
+            return None
+        if r.mode == "absolute":
+            return r.best_cell[2]
+        contrast, valid = measure_sharpness(self.cam_thread.latest_frame, r.cells.shape[1])
+        return float(absolute_sharpness(contrast[valid].max())) if valid.any() else None
+
     # ---- recording ----------------------------------------------------------
     def _record_pressed(self):
         """Start recording the moment the button goes down, so a hold
@@ -4957,11 +5026,40 @@ class MainWindow(QtWidgets.QMainWindow):
                 self._toggle_record()   # a hold: the clip ends on release
             # a quick tap latches instead — recording runs until tapped again
 
+    def _pedal_pressed(self):
+        """The foot pedal went down: capture for exactly as long as it is
+        held. Unlike the button, a short press doesn't latch — with your
+        foot off the pedal, nothing should still be recording."""
+        if self.tour.takes_pedal():
+            return                        # the tutorial's press-and-hold exercise
+        if not self.record_btn.isEnabled():
+            return                        # no camera yet, or still saving
+        if self.recording:
+            # a capture the button latched on: the pedal ends it
+            self.record_btn.setDown(True)
+            self._pedal_action = None
+            self._toggle_record()
+            return
+        if QtWidgets.QApplication.activeModalWidget() is not None:
+            return                        # a dialog is asking something: its answer comes first
+        self.record_btn.setDown(True)
+        self._toggle_record()
+        self._pedal_action = "started" if self.recording else None
+
+    def _pedal_released(self):
+        self.record_btn.setDown(False)
+        action, self._pedal_action = self._pedal_action, None
+        if action == "started" and self.recording:
+            self._toggle_record()
+
     def _record_mode_changed(self):
         burst = self.record_mode.currentData() == "burst"
-        self.record_hint.setText(
-            "Hold to capture a TIFF burst · tap to start/stop" if burst
-            else "Hold for a short clip · tap to start/stop")
+        hint = ("Hold to capture a TIFF burst · tap to start/stop" if burst
+                else "Hold for a short clip · tap to start/stop")
+        pedal = getattr(self, "pedal", None)
+        if pedal is not None and pedal.present:
+            hint += "\nor hold the foot pedal down"
+        self.record_hint.setText(hint)
         # Quality only shapes video files; bursts are lossless either way
         self.quality_combo.setEnabled(not burst and not self.recording)
         if not self.recording:
@@ -5136,6 +5234,9 @@ class MainWindow(QtWidgets.QMainWindow):
             self.record_info.setText(msg)
             if state["err"]:
                 self.status.setText(f"ffmpeg: {state['err']}")
+            self.capture_saved.emit({
+                "path": writer.path, "kind": "video", "frames": writer.frames_written,
+                "seconds": (writer.t_last - writer.t_first) if writer.t_first else 0.0})
 
         timer.timeout.connect(poll)
         timer.start(300)
@@ -5450,6 +5551,9 @@ class MainWindow(QtWidgets.QMainWindow):
         for err in result.get("errors", [])[:1]:
             msg += f"\nwrite error: {err}"
         info.setText(msg)
+        fps = result.get("effective_fps", 0)
+        self.capture_saved.emit({"path": directory, "kind": "burst", "frames": written,
+                                 "seconds": written / fps if fps else 0.0})
         self.map_tab.burst_saved(directory)
 
     def _static_metadata(self):
@@ -5498,6 +5602,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 "hostname": platform.node(),
             },
         }
+        if self.tour.practice.on:
+            meta["practice"] = True         # made during the tutorial: no patient
         if not d.get("chunks"):
             meta["acquisition_requested"]["per_frame_note"] = (
                 "camera provides no per-frame chunk data; frames.csv carries "
@@ -5685,6 +5791,8 @@ class MainWindow(QtWidgets.QMainWindow):
         dlg.close()
 
     def closeEvent(self, event):
+        self.tour.shutdown()
+        self.pedal.stop()
         if self.bursting and self.cam_thread:
             self.cam_thread.stop_burst()  # flushes what was captured so far
             self._wait_for_burst()

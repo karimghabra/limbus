@@ -19,6 +19,10 @@ This file is the project's committed home for project-intrinsic agent knowledge:
 - Recorder Map tab and patient sessions: `maptab.py` runs limbusmap only as a subprocess (lowest priority, suspended
   while the camera captures) and shows only files limbusmap writes; a number the GUI needs goes into limbusmap's
   outputs (e.g. `geometry.json`, `quick/quick.json`). Tests: `tests/test_map_tab.py`; `e2e/app_scenarios.py --only map`.
+- Tutorial (`tutorial/`): a new step is one `Step` in `tutorial/steps.py`, nothing else. While it is open the app is in
+  practice (`tutorial/practice.py`: folder, session and camera settings swapped and put back), so a new way to choose an
+  output folder must be locked in `Practice._locked`. A foot pedal press goes through `MainWindow._pedal_pressed`.
+  Tests: `tests/test_tutorial.py`, `--only tutorial`.
 - Analysis tab and Review vessels (`analysistab.py`): they show only what `--keep-steps` writes (`limbusmap/steps.py`,
   fed by the `rec=` hook in `consol.fit`/`thin.cut`) and `fit/network.json`; a new step goes into `steps.CATALOGUE`
   and its recorder, never recomputed in the GUI. The old segmenters run only with `review/legacy_segmenters` on.

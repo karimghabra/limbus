@@ -889,9 +889,9 @@ class MapTab(QtWidgets.QWidget):
         self.folder_label = QtWidgets.QLabel()
         self.folder_label.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
         top.addWidget(self.folder_label, 1)
-        choose = QtWidgets.QPushButton("Choose session folder…")
-        choose.clicked.connect(self._choose_folder)
-        top.addWidget(choose)
+        self.choose_btn = QtWidgets.QPushButton("Choose session folder…")
+        self.choose_btn.clicked.connect(self._choose_folder)
+        top.addWidget(self.choose_btn)
         lay.addLayout(top)
         self.banner = QtWidgets.QLabel()
         self.banner.setWordWrap(True)
@@ -1129,10 +1129,11 @@ class MapTab(QtWidgets.QWidget):
         self._update_buttons()
 
     def set_folder(self, folder):
-        """show this session folder; False while a job runs on another"""
+        """show this session folder; False while a map is built of another"""
         folder = os.path.abspath(folder) if folder else None
-        if not self.idle() and self.folder and folder != self.folder:
-            return False                # the running job's folder stays in view
+        building = any(j is not None and j.kind != "bursts" for j in (self.job, self.held))
+        if building and self.folder and folder != self.folder:
+            return False                # the folder of the map being built stays in view
         self._show_folder(folder)
         return True
 
@@ -1409,6 +1410,33 @@ class MapTab(QtWidgets.QWidget):
             self.held.cancel()
         if self.job is not None:
             self.job.cancel()
+        self._update_buttons()
+
+    def drop_jobs(self, folder):
+        """no job on a session inside `folder` left waiting, held or running
+        (the tutorial's practice sessions, once it is closed); a job on any
+        other folder goes on"""
+        root = os.path.normcase(os.path.abspath(folder)) + os.sep
+
+        def within(path):
+            return os.path.normcase(os.path.abspath(path) + os.sep).startswith(root)
+
+        quick = bool(self.pending_quick) and within(self.pending_quick)
+        if quick:
+            self.pending_quick = None
+        dropped = [p for p in self.pending_bursts if within(p[0])]
+        self.pending_bursts = [p for p in self.pending_bursts if not within(p[0])]
+        for burst_folder, names, _ in dropped:
+            self.bursts_done.emit(burst_folder, names, -1)
+        jobs = [j for j in (self.held, self.job) if j is not None and within(j.args[0])]
+        for job in jobs:
+            job.cancel()
+        if quick or dropped or jobs:
+            self.session_box.show_result("", INFO)
+            if self.idle():
+                self.progress.setRange(0, 1)
+                self.progress.setValue(0)
+                self.progress.setFormat("idle")
         self._update_buttons()
 
     def _poll(self):

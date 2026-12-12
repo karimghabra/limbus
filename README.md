@@ -31,6 +31,29 @@ Desktop, or run:
 ./run.sh
 ```
 
+## First time? The tutorial
+
+The first time the app opens it offers a guided tutorial. **? Tutorial**, at
+the top right of the window, opens it again at any time. It goes one step at
+a time, and the app checks each one: the camera, the brightness, the focus,
+the foot pedal, a patient session, a first burst, then the Map, Review and
+Analysis tabs. A step can be skipped or repeated, and the tutorial goes on
+later from where it was closed.
+
+- **Recordings stay apart from patients'.** While the tutorial is open,
+  recordings go to a practice folder beside the recordings folder
+  (`practice\recordings`; installed: `Documents\LIMBUS\practice`), and each
+  burst's `manifest.json` says `"practice": true`. A patient session that was
+  open comes back when the tutorial is closed, and a map still being built
+  from practice bursts is cancelled. A recording that is running when it is
+  opened or closed is not touched.
+- **No camera needed.** A drawn practice picture can stand in for one. It
+  reacts to the exposure controls and has a focus slider.
+- **No pedal needed.** A button can be held in its place.
+
+The steps are listed in `tutorial/steps.py`; adding one there is all a new
+step needs.
+
 ## How to use it
 
 1. The live camera image appears automatically when the app opens. If more
@@ -45,6 +68,21 @@ Desktop, or run:
    Anything held for less than half a second counts as a tap, so a clip
    is always at least that long. Videos are saved as `.mp4` files in the
    `recordings` folder, named by date and time.
+
+   **Foot pedal (Windows):** a USB foot pedal (PCsensor FootSwitch and
+   similar) records for exactly as long as you hold it down, leaving both
+   hands free. It works even when another window has the focus. Out of
+   the box these pedals type the letter "b". LIMBUS recognizes the pedal
+   by its USB ID, not by that letter, so the keyboard's own "b" never
+   records and the pedal's "b" never lands in LIMBUS's fields. In other
+   programs the pedal still types its letter; if that matters, program it
+   to send an unused key such as F13 with the pedal maker's tool. Pressing
+   the pedal during a tapped-on recording stops it. While a dialog is open
+   the pedal does not start a recording. Known pedals are
+   listed in `foot_pedal.py` (`PEDAL_IDS`). Another model can be added in
+   the tutorial's foot pedal step (**My pedal is not found**): press the
+   pedal, then the keyboard's space bar, so that LIMBUS can tell them
+   apart. The same step removes it again.
 3. **📷 Snapshot** saves a single still image (`.png`).
    **Stabilize the live view** (under it) holds the picture steady against
    eye motion while you aim and focus: every frame is registered on the
@@ -377,6 +415,8 @@ is printed by `python -m limbusmap --protocol`. Details:
 | Path | Contents |
 |---|---|
 | `camera_recorder.py`, `run.bat`, `run.sh` | the recorder app and its launchers |
+| `foot_pedal.py` | the recorder's USB foot pedal: which pedals it knows and how it tells one from the keyboard |
+| `tutorial/` | the recorder's guided tutorial: its steps (`steps.py`), the practice folder and stand-in camera, and the foot pedal step |
 | `maptab.py` | the recorder's patient sessions and Map tab (runs and shows limbusmap) |
 | `analysistab.py` | the recorder's Analysis tab (every step of a burst's processing) and the vessel network drawn on the Review tab |
 | `analysis/stabilize/` | offline stabilization package, with `METHODS.md` |
@@ -389,7 +429,7 @@ is printed by `python -m limbusmap --protocol`. Details:
 | `analysis/tests/` | synthetic ground-truth and smoke tests |
 | `notebooks/` | the analysis notebooks, with their own README (`notebooks/README.md`) |
 | `benchmarks/` | camera, encoder and disk benchmarks, and GUI tests of the app |
-| `tests/` | tests of the recorder that need no camera: the focus overlay's sharpness measure, that recording with it on is bit-exact, the patient session and Map tab, and the Analysis tab and Review vessels (`python -m pytest tests`) |
+| `tests/` | tests of the recorder that need no camera: the focus overlay's sharpness measure, that recording with it on is bit-exact, the patient session and Map tab, the tutorial, and the Analysis tab and Review vessels (`python -m pytest tests`) |
 | `tools/` | building and fetching the reference-data release |
 | `installer/`, `assets/` | the Windows installer (`installer/README.md`) and the app icon |
 | `e2e/` | end-to-end tests of the installed app (`app_scenarios.py`, also the Self-Test) and of the installer (`run_e2e.py`) |
