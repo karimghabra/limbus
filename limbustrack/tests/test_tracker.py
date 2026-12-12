@@ -102,3 +102,23 @@ def test_exits_are_the_separate_peaks():
     found = exits(prob, 0.2)
     assert [round(p, 2) for _, p, _ in found] == [0.9, 0.6]
     assert abs(found[0][0]) < 1e-9 and abs(abs(found[1][0]) - np.pi) < 0.1
+
+
+def test_recording_a_run_changes_nothing_in_it(truth, video, run):
+    from limbustrack.assemble import connect
+    from limbustrack.convert import to_graph
+    from limbustrack.pruning import lines_to_leave_out, without
+    from limbustrack.recording import Recording
+    from limbustrack.replay import record
+
+    class InMemory(Recording):
+        um_per_px = 3.26
+        __getitem__ = lambda self, k: video[0][k]
+
+    replay = record(InMemory("drawn", 59.0, len(video[0]), phantom.H, phantom.W), tracker=phantom.tracker(truth))
+    assert replay.graph.to_dict() == run[1].to_dict()
+    assert len(replay.pictures) > 3 and replay.steps and all(s.track >= 0 and len(s.at) == 2 for s in replay.steps)
+    s = replay.tracker.settings                                    # the notebook builds the network again from what was kept
+    tracks, crossings = without(replay.tracks, replay.crossings, lines_to_leave_out(replay.tracks, s.prune))
+    again = to_graph(connect(tracks, crossings, s.graph), tracks, replay.tracker.loop.flow, s, replay.graph.fps, replay.graph.canvas, replay.graph.frame_offset)
+    assert again.to_dict()["edges"] == run[1].to_dict()["edges"] and again.to_dict()["nodes"] == run[1].to_dict()["nodes"]

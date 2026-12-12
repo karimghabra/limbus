@@ -64,6 +64,7 @@ class Loop:
         self.taken_back = []                   # (when, points)
         self.hidden = set()                    # lines that do not earn their place right now
         self.on_update = None                  # called with an Update now and then
+        self.on_check = None                   # called with (track id, positions checked, answers, which are bad)
         self.counts = collections.Counter()
 
     # ---------------------------------------------------------------- from the stabiliser
@@ -220,6 +221,8 @@ class Loop:
         on, off = np.array([q.on for q in answers]), np.array([q.offset for q in answers])
         bad = (on < s.check_gone) | (np.hypot(off[:, 0], off[:, 1]) > np.maximum(3.0, 1.5 * t.radii()[idx]))
         self.counts["bad_checks"] += int(bad.sum())
+        if self.on_check is not None:
+            self.on_check(t.id, np.asarray(t.points, float)[idx].copy(), answers, bad)
         for k, i in enumerate(idx):
             q = answers[k]
             t.junction[i], t.crossing[i], t.junction_at[i] = q.junction, q.crossing, t.points[i] + q.junction_at

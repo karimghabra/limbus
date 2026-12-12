@@ -22,7 +22,7 @@ body{margin:0;background:#0c1016;color:#e6eaf0;font:15px/1.5 system-ui,sans-seri
 h1{font-size:18px;margin:0 0 8px}h2{font-size:14px;font-weight:500;color:#9aa5b4;margin:14px 0 4px}img{width:100%;display:block;background:#181e27}
 #s{font-variant-numeric:tabular-nums}b{font-weight:600}.k{display:inline-block;width:18px;height:3px;vertical-align:middle;margin:0 5px 0 14px}</style>
 <main><h1>limbustrack live</h1><div id="s">starting</div>
-<div><span class="k" style="background:#56ccf2;margin-left:0"></span>traced<span class="k" style="background:#ffe066"></span>new or moved in the last 2 s
+<div><span class="k" style="background:#4ab4f2;margin-left:0"></span>traced<span class="k" style="background:#ffe066"></span>new or moved in the last 2 s
 <span class="k" style="background:#ff5c5c"></span>taken back<span class="k" style="background:#fff"></span>being traced now</div>
 <h2>The frames as they arrive</h2><img src="/video" alt="Live frames with the traced vessels drawn on them">
 <h2>The average of all frames so far</h2><img src="/map" alt="Averaged picture with the traced vessels"></main>

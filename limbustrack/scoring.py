@@ -104,7 +104,7 @@ class Score:
         rows.append(("flow direction right, where given", _share(self.flow[0], self.flow[1]), f"{self.flow[1]:.0f} px"))
         rows.append(("true nodes found", _share(self.nodes[0], self.nodes[2]), f"{self.nodes[2]} true nodes"))
         rows.append(("traced nodes that are real", _share(self.nodes[0], self.nodes[1]), f"{self.nodes[1]} traced nodes"))
-        rows.append(("typed nodes with the right type, at a true node", _share(self.types[0], self.types[2]), f"{self.types[2]} typed nodes"))
+        rows.append(("typed nodes where both place and type are right", _share(self.types[0], self.types[2]), f"{self.types[2]} typed nodes"))
         rows.append(("true crossovers found", _share(self.crossovers[0], self.crossovers[2]), f"{self.crossovers[2]} true crossovers"))
         rows.append(("traced crossovers that are real", _share(self.crossovers[0], self.crossovers[1]), f"{self.crossovers[1]} traced crossovers"))
         return rows

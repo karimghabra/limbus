@@ -40,7 +40,8 @@ another meet in the image and nowhere else, so **not every place where lines mee
      "angle_deg": 71.0, "confidence": null, "over": null, "how": "walked through"}
   ],
   "open_ends": [{"id": "o3", "x": 940.1, "y": 455.0, "edge": "e0", "end": "b", "why": "faded"}],
-  "provenance": {"tracker": "limbustrack 0.1.0", "source": "..."}
+  "provenance": {"tracker": "limbustrack", "version": "0.1.0", "weights": {"limbustrack_step_v1.pt": "8b1608c7..."},
+                 "run": "offline", "pruning": true, "source": "burst_...", "frames": 885, "frames_averaged": 427}
 }
 ```
 

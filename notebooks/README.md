@@ -6,6 +6,7 @@
 | `flow.py` | **Flow without annotation**: why subtracting each pixel's temporal mean makes flow visible, the perfusion map, the centrelines of the perfused vessels, the red-cell velocity along each from kymographs, cross-checked by 2D cross-correlation, and a comparison of the backgrounds that can be removed |
 | `archive_vessel_annotation.py` | The vessel annotation that used to follow the preprocessing (sections 17–25), kept unchanged for reference; the annotation now in use is `foundation.py`'s §18–§30 |
 | `synthetic.py` | **The synthetic conjunctiva**: an anatomical 3D vessel network, its blood flow, red cells and the camera; a synthetic burst with exact ground truth, compared statistic by statistic with a real one (`synth/`, `docs/synthetic_conjunctiva_anatomy.md`) |
+| `vessel_tracker.py` | **How the live vessel tracker works** (`limbustrack/`): one run opened up, from a raw frame over stabilising, one step of the tracer, checks, pruning and flow to the graph and its score against a known truth, each with a control. It runs on the synthetic clip that comes with the package (half a minute on a graphics card, about two minutes on a processor) or on a recording (`LIMBUSTRACK_RECORDING=FOLDER`); it needs the tracker's weights ([limbustrack/docs/weights.md](../limbustrack/docs/weights.md)) |
 
 They are [marimo](https://marimo.io) notebooks: plain Python files that diff like code, run as scripts
 or apps, and are edited in the browser. To use them from another computer, live, see [LIVE.md](LIVE.md).

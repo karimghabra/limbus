@@ -38,6 +38,15 @@ def truth_graph(folder, frame=0, box=None):
             at.setdefault(a, path[0])
             at.setdefault(b, path[-1])
             pieces.append(dict(a=a, b=b, path=path, r=r, kind="edge", src=len(pieces), vessel=int(e["vessel"]), speed=float(np.mean(e["u_rbc_mm_s"])) * 1000))
+    ends = {}
+    for i, p in enumerate(pieces):
+        for end in ("a", "b"):
+            ends.setdefault(p[end], []).append((i, end))
+    for key, who in ends.items():                                    # two vessels that flow towards or away from one another: a third, not
+        if len(who) == 2 and who[0][1] == who[1][1]:                 # seen in this frame, takes or gives the blood; they are not one vessel
+            for i, end in who:
+                pieces[i][end] = ("e", i, int(end == "b"))
+                at[pieces[i][end]] = at[key]
     R, _ = resolve.assemble(dict(jumps=[], clusters=[], trunk_pairs=[], tcontact={}), pieces, at, [])
     edges, meet = [], {}
     for k, x in enumerate(R["export"]):

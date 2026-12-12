@@ -1,14 +1,15 @@
 """Pictures of a network.
 
 `draw(graph, image)` gives a PIL picture: the averaged picture behind, vessels coloured by flow, width or confidence,
-and the places where they meet. `Style` holds the colours, so that the notebook, the live view and the spec sheet agree.
+and the places where they meet. `COLOURS` is the one place for colours, so that the notebook, the live view and the spec sheet agree.
+A bifurcation is a dot, a merge a square, a place whose type is not known a ring, and a crossover a cross.
 """
 import math
 
 import numpy as np
 
-COLOURS = dict(background=(12, 16, 22), vessel=(86, 204, 242), undirected=(158, 166, 178), bifurcation=(255, 176, 0), merge=(190, 120, 255),
-               undecided=(235, 238, 242), crossover=(64, 224, 160), open_end=(120, 130, 144), fresh=(255, 224, 102), gone=(255, 92, 92), head=(255, 255, 255))
+COLOURS = dict(background=(12, 16, 22), vessel=(74, 180, 242), undirected=(158, 166, 178), bifurcation=(255, 165, 31), merge=(240, 120, 216),
+               undecided=(235, 238, 242), crossover=(111, 227, 111), open_end=(120, 130, 144), fresh=(255, 224, 102), gone=(255, 92, 92), head=(255, 255, 255))
 
 
 def grey(darkness, seen=None, top=None):
@@ -88,6 +89,8 @@ def draw(graph, image=None, by="flow", box=None, scale=2.0, nodes=True, crossove
         (cx, cy), c = to((x, y))[0], COLOURS[kind] + (255,)
         if shape == "dot":
             pen.ellipse((cx - r, cy - r, cx + r, cy + r), fill=c, outline=(10, 12, 16, 255), width=max(1, int(scale / 2)))
+        elif shape == "square":
+            pen.rectangle((cx - 0.9 * r, cy - 0.9 * r, cx + 0.9 * r, cy + 0.9 * r), fill=c, outline=(10, 12, 16, 255), width=max(1, int(scale / 2)))
         elif shape == "ring":
             pen.ellipse((cx - r, cy - r, cx + r, cy + r), outline=c, width=max(2, int(scale)))
         else:
@@ -102,7 +105,7 @@ def draw(graph, image=None, by="flow", box=None, scale=2.0, nodes=True, crossove
             mark(x.x, x.y, "crossover", "cross")
     if nodes:
         for n in graph.nodes:
-            mark(n.x, n.y, n.kind, "dot" if n.kind != "undecided" else "ring")
+            mark(n.x, n.y, n.kind, dict(bifurcation="dot", merge="square").get(n.kind, "ring"))
     return Image.alpha_composite(back.convert("RGBA"), layer).convert("RGB")
 
 

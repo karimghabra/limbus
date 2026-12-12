@@ -11,7 +11,7 @@ from limbustrack.settings import NET_UM_PER_PX, REACH, Settings
 W, H = 260, 200
 # Pruning is off: its rules were fitted on lines traced by the trained networks, and the many short lines that the stand-ins
 # give in this small picture look doubtful to them. test_pruning.py tests that stage.
-SETTINGS = Settings().change(stabiliser=dict(margin=(24, 24)), prune=dict(stage="off"))
+SETTINGS = Settings().change(stabiliser=dict(margin=(24, 24)), prune=dict(on=False))
 
 
 def _line(*corners):
