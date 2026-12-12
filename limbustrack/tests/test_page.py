@@ -1,6 +1,7 @@
 """The live page over HTTP, as a browser and as a stranger on this computer would ask for it. No trained networks."""
 import html.parser
 import http.client
+import io
 import json
 import os
 import pathlib
@@ -117,6 +118,42 @@ def test_the_streams_end_when_the_run_is_over(served, viewer):
         r.read()
         assert r.isclosed()
         c.close()
+
+
+class _GoneAway:
+    """a connection whose other end has gone: the request was read, and after `sent` pieces nothing more can be written.
+    ConnectionAbortedError is what Windows gives for it, ConnectionResetError and BrokenPipeError what others give"""
+
+    def __init__(self, request, sent, error):
+        self.request, self.left, self.error = io.BytesIO(request), sent, error
+
+    def makefile(self, *a, **more):
+        return self.request
+
+    def sendall(self, data):
+        if self.left == 0:
+            raise self.error(10053, "the connection was aborted")
+        self.left -= 1
+
+    shutdown = close = lambda self, *a: None
+
+
+@pytest.mark.parametrize("error", [ConnectionAbortedError, ConnectionResetError, BrokenPipeError])
+@pytest.mark.parametrize("path, token, sent", [("/", True, 0), ("/", True, 1), ("/status", True, 0), ("/status", True, 1), ("/video", True, 0), ("/video", True, 1),
+                                               ("/map", True, 0), ("/", False, 0), ("/video", False, 0), ("/nothing", True, 0)])
+def test_a_page_that_went_away_is_no_error(viewer, capsys, error, path, token, sent):
+    server, address = viewer.serve(0)
+    try:
+        port = server.server_address[1]
+        ask_for = f"GET {path}?token={address.split('token=')[1] if token else ''} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n".encode()
+        gone = _GoneAway(ask_for, sent, error)
+        server.process_request_thread(gone, ("127.0.0.1", 50000))      # what the server does with every connection it accepts
+        assert gone.left == 0 and capsys.readouterr().err == ""
+        assert status(port, f"/status?token={address.split('token=')[1]}") == 200      # and it goes on answering
+    finally:
+        viewer.close()
+        server.shutdown()
+        server.server_close()
 
 
 class _Tracker:

@@ -105,6 +105,10 @@ class _Viewer:
             def log_message(self, *_):
                 pass
 
+            def handle(self):
+                with contextlib.suppress(ConnectionError):          # the page was closed or loaded again
+                    super().handle()
+
             def end_headers(self):
                 self.send_header("Referrer-Policy", "no-referrer")
                 self.send_header("Cache-Control", "no-store")
@@ -127,18 +131,15 @@ class _Viewer:
                 self.send_header("Content-Type", STREAM)
                 self.end_headers()
                 shown, name, make = -1, "seq" if asked.path == "/video" else "map_seq", viewer.video if asked.path == "/video" else viewer.average
-                try:
-                    while not viewer.closed:
-                        with viewer.lock:
-                            viewer.lock.wait_for(lambda: viewer.closed or getattr(viewer, name) > max(shown, 0), timeout=5)
-                        if viewer.closed or getattr(viewer, name) <= max(shown, 0):
-                            continue
-                        shown = getattr(viewer, name)
-                        jpeg = cv2.imencode(".jpg", make(), [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
-                        self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " + str(len(jpeg)).encode() + b"\r\n\r\n" + jpeg + b"\r\n")
-                        time.sleep(0.03)
-                except (BrokenPipeError, ConnectionResetError):
-                    pass
+                while not viewer.closed:
+                    with viewer.lock:
+                        viewer.lock.wait_for(lambda: viewer.closed or getattr(viewer, name) > max(shown, 0), timeout=5)
+                    if viewer.closed or getattr(viewer, name) <= max(shown, 0):
+                        continue
+                    shown = getattr(viewer, name)
+                    jpeg = cv2.imencode(".jpg", make(), [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
+                    self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " + str(len(jpeg)).encode() + b"\r\n\r\n" + jpeg + b"\r\n")
+                    time.sleep(0.03)
 
             def reply(self, kind, body):
                 self.send_response(200)
