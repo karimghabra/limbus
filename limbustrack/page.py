@@ -5,6 +5,7 @@ that carry the run's token, which is part of the address run_live prints.
     run_live(camera)                    anything with height, width and fps that gives frames when it is iterated
 """
 import collections
+import contextlib
 import html
 import http.server
 import json
@@ -194,7 +195,7 @@ def run_live(source, settings=None, device="auto", port=8765, open_browser=False
     viewer = _Viewer(recording.width) if port else None
     tracker = LiveTracker(recording.height, recording.width, recording.fps, getattr(recording, "um_per_px", None), settings, device, models, memory_shares,
                           average_every=1.0 if port else None, listen=viewer and viewer.take, name=getattr(recording, "name", "camera"))
-    server = forward = None
+    server, forwards = None, []
     try:
         if viewer is not None:
             viewer.tracker = tracker
@@ -204,10 +205,18 @@ def run_live(source, settings=None, device="auto", port=8765, open_browser=False
             say(f"live view: {address}")
             if open_browser:
                 import webbrowser
-                file, forward = tempfile.mkstemp(suffix=".html")     # for this account only: the address stays off the browser's command line
-                with os.fdopen(file, "w", encoding="utf8") as f:
-                    f.write(f'<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url={html.escape(address)}"><title>limbustrack live</title>')
-                webbrowser.open(pathlib.Path(forward).as_uri())
+                # The browser is given a file for this account only, so that the address stays off its command line. A browser
+                # that is shut into its own folders still reads plain files of the home folder, but not the temporary folder.
+                for folder in (pathlib.Path.home, tempfile.gettempdir):
+                    try:
+                        file, forward = tempfile.mkstemp(prefix="limbustrack-live-", suffix=".html", dir=folder())
+                        forwards.append(forward)
+                        with os.fdopen(file, "w", encoding="utf8") as f:
+                            f.write(f'<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url={html.escape(address)}"><title>limbustrack live</title>')
+                    except (OSError, RuntimeError):
+                        continue
+                    webbrowser.open(pathlib.Path(forward).as_uri())
+                    break
         k = 0
         for frame, due in _due(recording):
             if tracker.error:
@@ -220,8 +229,9 @@ def run_live(source, settings=None, device="auto", port=8765, open_browser=False
         return graph, tracker.image, tracker.report
     finally:
         tracker.close()
-        if forward is not None:
-            os.remove(forward)
+        for forward in forwards:
+            with contextlib.suppress(OSError):
+                os.remove(forward)
         if server is not None:
             viewer.close()
             server.shutdown()

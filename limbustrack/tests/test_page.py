@@ -3,6 +3,7 @@ import html.parser
 import http.client
 import json
 import os
+import pathlib
 import re
 import socket
 import urllib.parse
@@ -149,34 +150,85 @@ class _Refresh(html.parser.HTMLParser):
             self.to = attrs["content"].split("url=", 1)[1]
 
 
-@pytest.mark.parametrize("fails", [False, True])
-def test_the_browser_is_given_a_private_file_that_leads_to_the_page(monkeypatch, fails):
-    said, opened = [], []
+@pytest.fixture()
+def desk(monkeypatch, tmp_path):
+    """a home folder and a temporary folder of the test's own, a tracker that needs no networks, and a browser that only
+    notes what it is given: (run, what was said, what was opened, home, temporary folder)"""
+    home, temporary, said, opened = tmp_path / "home", tmp_path / "temporary", [], []
+    home.mkdir()
+    temporary.mkdir()
 
     def open_(url):
         path = urllib.request.url2pathname(urllib.parse.urlsplit(url).path)
         reader = _Refresh()
         reader.feed(open(path, encoding="utf8").read())
-        opened.append((url, path, os.stat(path).st_mode & 0o777, reader.to))
+        opened.append((url, pathlib.Path(path), os.stat(path).st_mode & 0o777, reader.to))
+
+    def run():
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        try:
+            return port, run_live(_Camera(), port=port, open_browser=True, say=said.append)
+        finally:
+            with socket.socket() as s:                              # the port is free again, however the run ended
+                s.bind(("127.0.0.1", port))
+
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setattr("tempfile.tempdir", str(temporary))
+    monkeypatch.setattr(live_page, "LiveTracker", _Tracker)
+    monkeypatch.setattr("webbrowser.open", open_)
+    return run, said, opened, home, temporary
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_the_browser_is_given_a_private_file_in_the_home_folder_that_leads_to_the_page(monkeypatch, desk, fails):
+    run, said, opened, home, temporary = desk
 
     def finish(self):
         raise RuntimeError("the run failed")
 
-    monkeypatch.setattr(live_page, "LiveTracker", _Tracker)
-    monkeypatch.setattr("webbrowser.open", open_)
     if fails:
         monkeypatch.setattr(_Tracker, "finish", finish)
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    try:
-        assert run_live(_Camera(), port=port, open_browser=True, say=said.append) == ("the network", "the picture", dict(frames=3))
-        assert not fails
-    except RuntimeError:
-        assert fails
+        with pytest.raises(RuntimeError, match="the run failed"):
+            run()
+    else:
+        port, result = run()
+        assert result == ("the network", "the picture", dict(frames=3)) and said[0].startswith(f"live view: http://127.0.0.1:{port}/?token=")
     address = said[0].split(": ", 1)[1]
     (url, path, mode, to), token = opened[0], address.split("token=")[1]
-    assert address.startswith(f"http://127.0.0.1:{port}/?token=") and to == address
-    assert url.startswith("file:") and token not in url
+    assert to == address and url.startswith("file:") and token not in url
+    assert path.parent == home and not path.name.startswith(".") and path.suffix == ".html"
     assert os.name != "posix" or mode == 0o600
-    assert not os.path.exists(path)
+    assert len(opened) == 1 and not list(home.iterdir()) and not list(temporary.iterdir())
+
+
+def test_without_a_home_folder_to_write_in_the_file_lies_in_the_temporary_folder(desk):
+    run, said, opened, home, temporary = desk
+    home.rmdir()
+    run()
+    url, path, mode, to = opened[0]
+    assert path.parent == temporary and to == said[0].split(": ", 1)[1] and (os.name != "posix" or mode == 0o600)
+    assert len(opened) == 1 and not list(temporary.iterdir())
+
+
+def test_without_any_folder_to_write_in_nothing_is_opened_and_the_address_is_said(desk):
+    run, said, opened, home, temporary = desk
+    home.rmdir()
+    temporary.rmdir()
+    port, result = run()
+    assert result[0] == "the network" and not opened and said[0].startswith(f"live view: http://127.0.0.1:{port}/?token=")
+
+
+def test_a_file_that_is_gone_before_the_end_does_not_keep_the_run_from_ending(monkeypatch, desk):
+    run, said, opened, home, temporary = desk
+    gone = []
+
+    def open_(url):
+        path = urllib.request.url2pathname(urllib.parse.urlsplit(url).path)
+        os.remove(path)
+        gone.append(path)
+
+    monkeypatch.setattr("webbrowser.open", open_)
+    assert run()[1][0] == "the network" and len(gone) == 1
