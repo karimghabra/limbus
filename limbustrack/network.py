@@ -17,17 +17,17 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from .tracing import median
+
 BINS = 64                     # directions around the circle
 SIZE = 48                     # samples along a side of a patch
 COARSE = 3                    # pixels between samples of the wide patch
-REACH = 8.0                   # radius of the circle, px
 HALF = 0.7                    # patches zoomed out beyond this are read from the half-size picture
 KEEP = 6                      # newest frames read one by one
 CHANNELS = 5 + 3 * KEEP       # darkness, motion, seen, drawn centrelines, drawn ribbons; then K frames three ways
 FRAME_CHANNELS = list(range(5, CHANNELS))
 HEADS = ("on", "width", "off_u", "off_v", "junction", "junction_u", "junction_v", "crossing", "drawn", "along", "speed")
 LEVELS = (1, 2, 3, 6)
-NET_UM_PER_PX = 3.26          # the scale the network's diameters were learned at
 
 
 def _conv2(i, o):
@@ -107,9 +107,13 @@ def vessel_heat(net, darkness, motion, seen):
     x = torch.stack([darkness.float() / dark_scale * inside, motion.float().clamp(min=-5) / motion_scale * inside, inside])[None]
     H, W = x.shape[-2:]
     with torch.autocast("cuda", dtype=torch.float16, enabled=x.is_cuda):
+        o = None
         if H * W <= TILE_AREA:
-            o = net(x).float()[0]
-        else:
+            try:
+                o = net(x).float()[0]
+            except torch.OutOfMemoryError:              # not enough room on the card in one piece
+                torch.cuda.empty_cache()
+        if o is None:
             o = torch.empty((4, H, W), dtype=torch.float32, device=x.device)
             for y0 in range(0, H, TILE):
                 for x0 in range(0, W, TILE):
@@ -244,6 +248,16 @@ class View:
     def _plain(self, fine, wide):
         with torch.autocast("cuda", dtype=torch.float16, enabled=self.cuda):
             return self.net(fine, wide)
+
+    def warm_up(self, channels, height, width):
+        """ask once at every batch size on an empty memory, so that the first real questions do not wait for the device to
+        prepare itself"""
+        blank = torch.zeros(channels, height, width, device=self.device)
+        self.set_memory(blank, torch.ones(height, width, dtype=torch.bool, device=self.device))
+        for n in self._run.sizes if isinstance(self._run, _Graphs) else (8,):
+            at = np.full(n, 0.5 * min(self.H, self.W))
+            self.collect(self.ask(at, at, np.zeros(n), np.ones(n)))
+        self.drawn, self._changed, self.asked, self.calls = None, None, 0, 0
 
     # ---------------------------------------------------------------- what it holds
     def set_memory(self, planes, seen):
@@ -419,10 +433,3 @@ class View:
             q._exits = None
             out.append(q)
         return out
-
-
-def median(values):
-    """the median of a short list, without numpy's overhead"""
-    v = sorted(values)
-    n = len(v)
-    return float(v[n // 2]) if n % 2 else 0.5 * (float(v[n // 2 - 1]) + float(v[n // 2]))

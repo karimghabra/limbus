@@ -25,7 +25,6 @@ def truth_graph(folder, frame=0, box=None):
     affine = np.load(folder / "frames.npz")["affine"][frame]
     um = float(T["um"])
     x0, y0, x1, y1 = box or (0, 0, T["W"], T["H"])
-    ends = {n["i"]: n for n in T["nodes"]}
     pieces, at = [], {}
     for e in T["edges"]:
         P = np.asarray(e["px"], float) @ affine[:, :2].T + affine[:, 2] - (x0, y0)
@@ -58,12 +57,12 @@ def truth_graph(folder, frame=0, box=None):
     nodes, open_ends = [], []
     for key, who in meet.items():
         x, y = (float(v) for v in at[key])
-        if len(who) == 3:
-            kind = {"converging": "merge", "diverging": "bifurcation"}[ends[key[1]]["type"]]
-            nodes.append(Node(f"n{len(nodes)}", kind, x, y, [Arm(e.id, end, arm_flow(e, end), 1.0 if end == "b" else 0.0) for e, end in who], {kind: 1.0}))
-        elif len(who) > 3:
-            nodes.append(Node(f"n{len(nodes)}", "undecided", x, y, [Arm(e.id, end, arm_flow(e, end), 1.0 if end == "b" else 0.0) for e, end in who],
-                              dict(other=1.0), why=f"{len(who)} vessels meet here"))
+        if len(who) >= 3:
+            arms = [Arm(e.id, end, arm_flow(e, end), 1.0 if end == "b" else 0.0) for e, end in who]
+            towards = sum(a.flow == "in" for a in arms)              # (an arm the frame does not show is not counted)
+            kind = {1: "bifurcation", 2: "merge"}.get(towards) if len(who) == 3 else None
+            nodes.append(Node(f"n{len(nodes)}", kind or "undecided", x, y, arms, {kind or "other": 1.0},
+                              why="" if kind else f"{len(who)} vessels meet here, {towards} of them flowing in"))
         for e, end in who:
             if len(who) >= 3:
                 setattr(e, end, nodes[-1].id)

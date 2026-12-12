@@ -50,17 +50,25 @@ def missing(folder=None):
     return [f for f in FILES if not (models_folder(folder) / f).is_file()]
 
 
+def missing_text(folder=None):
+    return (f"{' and '.join(missing(folder))} not found in {models_folder(folder)}. Copy the weights there, or name their folder in "
+            "LIMBUS_MODELS (limbustrack/docs/weights.md)")
+
+
+def checksum(path):
+    return hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+
+
 def load_models(device="cpu", folder=None, check=True):
     """(StepNet, SeedNet) with the trained weights, ready to run. check: refuse a file that is not the published one"""
     import torch
     from .network import SeedNet, StepNet
-    where, gone = models_folder(folder), missing(folder)
-    if gone:
-        raise WeightsMissing(f"{' and '.join(gone)} not found in {where}. Copy the weights there, or name their folder in "
-                             "LIMBUS_MODELS (limbustrack/docs/weights.md)")
+    where = models_folder(folder)
+    if missing(folder):
+        raise WeightsMissing(missing_text(folder))
     nets = []
     for name, net in zip(FILES, (StepNet(), SeedNet())):
-        if check and hashlib.sha256((where / name).read_bytes()).hexdigest() != FILES[name]:
+        if check and checksum(where / name) != FILES[name]:
             raise ValueError(f"{where / name} is not the file this version was measured with (sha256 differs); "
                              "load_models(check=False) loads it all the same")
         net.load_state_dict(torch.load(where / name, map_location="cpu", weights_only=True))     # tensors only: no code

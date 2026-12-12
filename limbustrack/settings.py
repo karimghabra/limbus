@@ -7,6 +7,8 @@ from dataclasses import dataclass, field, replace
 
 UM_PER_PX = 3.26          # a millimetre ruler imaged through the camera; a recording does not store its scale
 FPS = 59.0
+NET_UM_PER_PX = 3.26      # the scale the networks were trained at: their diameters are in um at this scale
+REACH = 8.0               # px: radius of the circle on which the step network marks where a vessel leaves
 
 
 @dataclass(frozen=True)
@@ -101,8 +103,12 @@ class LoopSettings:
 
 @dataclass(frozen=True)
 class PruneSettings:
+    on: bool = True                 # leave out lines that are not worth keeping (pruning.py); False: every line stays
     per_line: float = 5.0           # a line must outweigh this many pixels of right length ...
     per_junction: float = 5.0       # ... and this many more for every vessel it is attached to
+    spare_um: float = 80.0          # a line read this wide comes back where its vessel would be left bare; 0: never
+    spare_share: float = 0.5        # ... when at least this share of its length has nothing that stays beside it
+    spare_min_px: float = 8.0       # ... and it is at least this long
 
 
 @dataclass(frozen=True)

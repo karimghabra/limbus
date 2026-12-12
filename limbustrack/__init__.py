@@ -6,14 +6,15 @@
     graph.save("network.json")
     lt.draw(graph, image).save("network.png")
 
-Frame by frame: `tracker = lt.Tracker(height, width); tracker.push(frame); graph = tracker.finish()`.
+Frame by frame: `tracker = lt.Tracker(height, width); tracker.feed(frame); graph = tracker.finish()`.
+While a camera runs: LiveTracker, with the same calls. For a program that offers several annotators: limbustrack.annotator.
 README.md in this folder says how it works, docs/graph-schema.md what a graph holds, docs/specification.md what it can do.
 """
-__version__ = "0.1.0"
+from ._version import __version__
 
 _WHERE = dict(open_recording="recording", Recording="recording", Tracker="runner", track="runner", VesselGraph="graph", Edge="graph",
               Node="graph", Crossover="graph", OpenEnd="graph", Arm="graph", MemoryImage="graph", refine="graph", register_refiner="graph",
-              RefinerNotAvailable="graph", Settings="settings", Update="update", draw="drawing", score="scoring", run_live="live",
+              RefinerNotAvailable="graph", Settings="settings", Update="update", draw="drawing", score="scoring", run_live="page", LiveTracker="live",
               WeightsMissing="weights", load_models="weights")
 __all__ = sorted(_WHERE) + ["__version__"]
 

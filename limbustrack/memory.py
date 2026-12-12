@@ -4,8 +4,6 @@ every pixel flickers, and the newest frames one by one.
 The canvas has the coordinates of the first frame kept, moved by the margin. All brightness is the natural logarithm of
 the camera's counts, so that differences are optical densities.
 """
-import math
-
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -174,10 +172,3 @@ class Memory:
         changes = self.last_changes[order] * inside[None] * have
         fixed = [darkness[None], motion.clamp(-8, 30)[None], ((self.background - self.level) * inside)[None]]
         return torch.cat(fixed + [frames, changes]), seen
-
-    def to_frame(self, x, y, placement):
-        """canvas position -> position in the raw frame with this placement (the dict Stabiliser.push returned)"""
-        cx, cy = self.W / 2, self.H / 2
-        c, s = math.cos(placement["rot"]), math.sin(placement["rot"])
-        ux, uy = x - self.Mx - placement["dx"] - cx, y - self.My - placement["dy"] - cy
-        return c * ux + s * uy + cx, -s * ux + c * uy + cy

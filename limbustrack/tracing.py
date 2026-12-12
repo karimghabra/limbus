@@ -22,8 +22,14 @@ import math
 import cv2
 import numpy as np
 
-from .network import NET_UM_PER_PX, REACH, find_seeds, median
-from .settings import TracerSettings
+from .settings import NET_UM_PER_PX, REACH, TracerSettings
+
+
+def median(values):
+    """the median of a short list, without numpy's overhead"""
+    v = sorted(values)
+    n = len(v)
+    return float(v[n // 2]) if n % 2 else 0.5 * (float(v[n // 2 - 1]) + float(v[n // 2]))
 
 
 def wrap(angle):
@@ -813,6 +819,7 @@ class Tracer:
         drawn = cv2.dilate(self.view.drawn[1][y0:y1, x0:x1], np.ones((5, 5), np.uint8)) > 0
         cut = (slice(y0, y1), slice(x0, x1))
         n = 0
+        from .network import find_seeds                # (drawing and judging finished lines needs no torch)
         for seed in find_seeds(self.seed_net, darkness[cut], motion[cut], seen[cut], s.seed_heat, e, drawn):
             seed["at"] = np.asarray(seed["at"], float) + (x0, y0)
             square = (int(seed["at"][0] // e), int(seed["at"][1] // e))

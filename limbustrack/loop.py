@@ -21,11 +21,12 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from . import confidence as C
+from .confidence import alive
 from .flow import FlowGrid
 from .memory import Memory
 from .network import View
-from .settings import Settings
+from .pruning import lines_to_leave_out, without
+from .settings import NET_UM_PER_PX, Settings
 from .tracing import Tracer
 
 SQUARE = 8                # px: the number of frames averaged is looked up in squares of this size
@@ -259,7 +260,7 @@ class Loop:
         new = np.interp(where, idx, diameter)
         for k, i in enumerate(where):
             t.diameter[i] = 0.5 * t.diameter[i] + 0.5 * float(new[k])
-            t.radius[i] = max(0.5 * t.diameter[i] / C.NET_UM_PER_PX, 0.75)
+            t.radius[i] = max(0.5 * t.diameter[i] / NET_UM_PER_PX, 0.75)
         side.frames[where] = self._averaged(np.asarray(t.points, float)[where])
 
     @staticmethod
@@ -380,11 +381,15 @@ class Loop:
         return self.rounds[done]["frame"] if done > 0 else None
 
     def _update(self):
+        """done whether or not anybody listens: looking also notes how many frames new points were traced on, and a network
+        must not depend on being watched"""
         now = self.clock.now()
-        if self.on_update is None or now - self.last_update < self.s.snapshot_s:
+        if now - self.last_update < self.s.snapshot_s:
             return
         self.last_update = now
-        self.on_update(self.look(now))
+        update = self.look(now)
+        if self.on_update is not None:
+            self.on_update(update)
 
     def look(self, now=None):
         """the network as it is at this moment (update.Update)"""
@@ -393,10 +398,9 @@ class Loop:
         tr = self.tracer
         if now - self.last_prune >= self.s.prune_every_s:
             self.last_prune = now
-            p = C.line_probability(tr.tracks, C.confidence(tr.tracks))
-            self.hidden = C.lines_to_prune(tr.tracks, p, self.settings.prune, keep={t.id for t in tr.tracks if t.active})
+            self.hidden = lines_to_leave_out(tr.tracks, self.settings.prune, keep={t.id for t in tr.tracks if t.active})
         lines, fresh, ids = [], [], []
-        for t in C.alive(tr.tracks):
+        for t in alive(tr.tracks):
             if t.id in self.hidden:
                 continue
             lines.append(np.asarray(t.points, np.float32))
@@ -410,8 +414,7 @@ class Loop:
         """(tracks, crossings, pruned ids) of the finished network: flow given, lines that do not earn their place left out"""
         tracks, crossings = self.tracer.result()
         self.flow.give(tracks)
-        tracks = C.alive(tracks)
-        p = C.line_probability(tracks, C.confidence(tracks))
-        gone = C.lines_to_prune(tracks, p, self.settings.prune)
-        kept, crossings = C.without(tracks, crossings, gone)
+        tracks = alive(tracks)
+        gone = lines_to_leave_out(tracks, self.settings.prune)
+        kept, crossings = without(tracks, crossings, gone)
         return kept, crossings, gone

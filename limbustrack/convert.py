@@ -8,9 +8,9 @@
 """
 import numpy as np
 
-from .confidence import NET_UM_PER_PX, confidence
+from .confidence import confidence
 from .graph import Arm, Crossover, Edge, Node, OpenEnd, VesselGraph, arm_flow, break_cycles, decide_node, type_probabilities
-from .settings import Settings
+from .settings import NET_UM_PER_PX, Settings
 from .trees import load_rules
 
 NEAR_NODE = 8.0           # px: the junction output is looked up this far around a node, as when its curve was fitted
