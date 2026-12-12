@@ -1,0 +1,39 @@
+# The live vessel tracker as an installable package: pip install .  (limbustrack/README.md)
+# limbusmap comes with it: limbustrack puts its network together with limbusmap's own graph code. What else limbusmap's
+# session maps need (requirements-limbusmap.txt, notebooks/foundation.py) is not installed by this: they, the recorder and
+# the notebooks are run from a checkout as before.
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "limbustrack"
+description = "Traces the vessel network of the conjunctiva while slit-lamp video plays"
+readme = "limbustrack/README.md"
+requires-python = ">=3.10"
+dynamic = ["version"]
+dependencies = [
+    "numpy>=2.0",
+    "scipy>=1.14",
+    "torch>=2.2",                        # the processor build is enough; a graphics card is needed to keep up with a camera
+    "opencv-python>=4.8",
+    "pillow>=10",
+    "tifffile>=2024.1",
+]
+
+[project.optional-dependencies]
+notebook = ["marimo>=0.25.2", "matplotlib>=3.8"]
+test = ["pytest"]
+
+[project.scripts]
+limbustrack = "limbustrack.__main__:main"
+
+[tool.setuptools]
+packages = ["limbustrack", "limbustrack.tools", "limbusmap"]
+
+[tool.setuptools.package-data]
+limbusmap = ["*.json"]                   # fitted constants its modules read
+limbustrack = ["data/*.npz", "docs/*.md", "docs/*.html", "tools/spec_sheet*", "README.md"]
+
+[tool.setuptools.dynamic]
+version = { attr = "limbustrack._version.__version__" }

@@ -372,6 +372,23 @@ the map so far in a minute or two. The recorder runs both from its Map tab
 is printed by `python -m limbusmap --protocol`. Details:
 [`limbusmap/README.md`](limbusmap/README.md).
 
+## Live vessel tracker (limbustrack)
+
+`limbustrack/` is a Python package that traces the vessel network while a
+video plays, and gives it as a graph whose edges point along the blood flow,
+with splits and joins as nodes. The recorder does not use it yet. It runs on
+its own:
+
+```bash
+pip install .                       # then put the weights in place: limbustrack/docs/weights.md
+limbustrack track example           # a synthetic clip that comes with it
+limbustrack live recordings/burst_...
+```
+
+How it works and how well: [`limbustrack/docs/spec-sheet.html`](limbustrack/docs/spec-sheet.html)
+(animated; download it and open it in a browser), the notebook
+`notebooks/vessel_tracker.py`, and [`limbustrack/README.md`](limbustrack/README.md).
+
 ## Repository layout
 
 | Path | Contents |
@@ -383,6 +400,7 @@ is printed by `python -m limbusmap --protocol`. Details:
 | `analysis/segmentation/` | the earlier vessel overlay's segmenters (`plugins/`), their runner and the overlay format (off by default) |
 | `analysis/limbusflow/` | red-cell velocimetry used by vesselmap's flow step |
 | `limbusmap/` | one vessel map from a session's bursts (`python -m limbusmap`), with its own README and recording protocol |
+| `limbustrack/`, `pyproject.toml` | the live vessel tracker as an installable package, with its own README, specification and animated spec sheet |
 | `vesselmap/` | the spline-network vessel map (`python -m vesselmap`), with its own README |
 | `synth/` | the synthetic conjunctiva: an anatomical 3D vessel network, its blood flow and red cells, and the camera, with exact ground truth (`synth/README.md`) |
 | `docs/` | specifications: `synthetic_conjunctiva_anatomy.md` (every source of the synthetic conjunctiva) and `synthetic_conjunctiva_validation.md` |
