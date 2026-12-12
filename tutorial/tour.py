@@ -382,8 +382,10 @@ class Tour(QtCore.QObject):
             self._show_strip()
             return
         self._show_strip()
-        if self.practice.on and self.practice.box.session:
-            self._remember_session(self.practice.box.session)
+        if self.practice.on:
+            self.practice.keep_map_apart()
+            if self.practice.box.session:
+                self._remember_session(self.practice.box.session)
         if self.extra is not None:
             self.extra.tick()
         self._check()
@@ -409,7 +411,7 @@ class Tour(QtCore.QObject):
                     self._save()
             else:
                 status = status._replace(kind="wait", text="Good. Hold it there…")
-        self._show_status(self._confirmed or status)
+        self._show_status(self._confirmed if step.steady_s and self._confirmed else status)
 
         numbered = step.actions
         if step.practice_actions and self.practice.camera is not None:

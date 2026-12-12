@@ -348,6 +348,45 @@ def test_closing_it_leaves_a_patients_map_running(desk):
     assert mt.session_box.result.text() == "", "a practice quick map is still spoken of"
 
 
+def test_a_patients_bursts_job_runs_through_the_tutorial_and_its_folder_comes_back(desk):
+    win, tour = desk.start()
+    mt = map_ready(desk, win)
+    patient, _ = session_with_a_burst(desk, "PATIENT-7")
+    mt.request_bursts(patient, ["burst_001"])           # as Review and Analysis ask for a burst's steps
+    job = mt.job
+    assert job.kind == "bursts" and job.running()
+
+    desk.click(tour.button)
+    assert mt.folder is None, "the patient's map stays in view while practising"
+    practice, burst = session_with_a_burst(desk, "TRY")
+    assert mt.folder == practice
+    mt.request_quick(burst)                             # the practice burst's quick map, in between
+    desk.wait(0.5)
+    assert mt.folder == practice and job.running()
+
+    desk.click(tour.close_btn)
+    assert job.running() and job in (mt.job, mt.held), "the patient's job was stopped"
+    assert mt.folder == patient and mt.session_box.session == patient
+    job.cancel()
+    desk.wait(0.5)
+    assert mt.idle() and mt.folder == patient
+
+
+def test_a_patients_full_map_gives_way_to_practice_when_it_ends(desk):
+    win, tour = desk.start()
+    mt = map_ready(desk, win)
+    patient, _ = session_with_a_burst(desk, "PATIENT-7")
+    mt.build_full()
+    job = mt.job
+    desk.click(tour.button)
+    practice, _ = session_with_a_burst(desk, "TRY")
+    desk.wait(0.5)
+    assert job.running() and mt.folder == patient       # its folder, for as long as it is built
+    job.cancel()
+    desk.wait(1.0)
+    assert mt.folder == practice, "Build the full map would build the patient's session"
+
+
 def test_opening_or_closing_it_never_touches_a_running_recording(desk):
     desk.plug_in_camera()
     win, tour = desk.start()
@@ -505,6 +544,51 @@ def test_the_mouse_stands_in_for_a_pedal(desk):
         QtTest.QTest.mouseRelease(btn, QtCore.Qt.LeftButton)
         desk.wait(0.2)
     assert "pedal" in tour.done and "A real pedal works the same way" in tour.status_label.text()
+
+
+def test_the_pedal_steps_messages_go_on_after_it_is_ticked(desk):
+    win, tour = desk.start()
+    desk.click(tour.strip_yes)
+    goto(tour, "pedal")
+    win.activateWindow()
+    desk.wait(0.2)
+    trainer, pedal = tour.extra, win.pedal
+    for seconds in (0.3, 1.8):
+        QtTest.QTest.mousePress(trainer.mouse_btn, QtCore.Qt.LeftButton)
+        desk.wait(seconds)
+        QtTest.QTest.mouseRelease(trainer.mouse_btn, QtCore.Qt.LeftButton)
+        desk.wait(0.2)
+    assert "pedal" in tour.done and "A real pedal works the same way" in tour.status_label.text()
+
+    def press(path, key):
+        pedal._watched(path, key, False)
+        pedal._watched(path, key, True)
+        desk.wait(0.2)
+
+    desk.click(trainer.again_btn)
+    assert "A real pedal works" not in tour.status_label.text()
+    trainer._ask_pedal()                                # My pedal is not found
+    desk.wait(0.2)
+    assert "Press your pedal once now" in tour.status_label.text()
+    press(PEDAL_PATH, KEY_B)
+    assert "Now press the space bar on your keyboard" in tour.status_label.text()
+    press(KEYBOARD_PATH, 0x20)
+    assert pedal.models == ("VID_1234&PID_ABCD",) and "Your pedal was added" in tour.status_label.text()
+    assert "pedal" in tour.done
+    desk.click(trainer.forget_btn)
+    assert "The pedal was removed" in tour.status_label.text() and "pedal" in tour.done
+
+
+def test_the_session_steps_message_follows_the_session_once_ticked(desk):
+    win, tour = desk.start()
+    desk.click(tour.strip_yes)
+    goto(tour, "session")
+    desk.new_session("TRY")
+    desk.wait(0.3)
+    assert "session" in tour.done and "“TRY” is open" in tour.status_label.text()
+    desk.click(win.map_tab.session_box.end_btn)
+    desk.wait(0.3)
+    assert "No session is open yet" in tour.status_label.text() and "session" in tour.done
 
 
 PEDAL_PATH = r"\\?\HID#VID_1234&PID_ABCD&MI_00#8&1&0&0000#{884b96c3-56ef-11d1-bc8c-00a0c91405dd}"

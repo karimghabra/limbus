@@ -217,7 +217,7 @@ class Practice:
         # no patient's picture or map in view while practising
         self.win.review.clear()
         self._show_view("raw")          # the vessel and mean views do not play
-        self.win.map_tab.set_folder(None)
+        self.keep_map_apart()
         self.box.root = self.folder
         self.box._set_output(self.folder)
         self._tips = [(w, w.isEnabled(), w.toolTip()) for w in self._locked()]
@@ -227,6 +227,13 @@ class Practice:
             w.setToolTip(LOCKED_TIP)
         self.on = True
         return True
+
+    def keep_map_apart(self):
+        """The Map tab shows the practice session or nothing; a patient's map
+        that is being built stays in view until it ends."""
+        mt = self.win.map_tab
+        if mt.folder and not inside(mt.folder, self.root):
+            mt.set_folder(self.box.session)
 
     def leave(self):
         """The folder, the session and the camera as they were before."""

@@ -1129,10 +1129,11 @@ class MapTab(QtWidgets.QWidget):
         self._update_buttons()
 
     def set_folder(self, folder):
-        """show this session folder; False while a job runs on another"""
+        """show this session folder; False while a map is built of another"""
         folder = os.path.abspath(folder) if folder else None
-        if not self.idle() and self.folder and folder != self.folder:
-            return False                # the running job's folder stays in view
+        building = any(j is not None and j.kind != "bursts" for j in (self.job, self.held))
+        if building and self.folder and folder != self.folder:
+            return False                # the folder of the map being built stays in view
         self._show_folder(folder)
         return True
 
