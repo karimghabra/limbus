@@ -415,6 +415,8 @@ is printed by `python -m limbusmap --protocol`. Details:
 | Path | Contents |
 |---|---|
 | `camera_recorder.py`, `run.bat`, `run.sh` | the recorder app and its launchers |
+| `foot_pedal.py` | the recorder's USB foot pedal: which pedals it knows and how it tells one from the keyboard |
+| `tutorial/` | the recorder's guided tutorial: its steps (`steps.py`), the practice folder and stand-in camera, and the foot pedal step |
 | `maptab.py` | the recorder's patient sessions and Map tab (runs and shows limbusmap) |
 | `analysistab.py` | the recorder's Analysis tab (every step of a burst's processing) and the vessel network drawn on the Review tab |
 | `analysis/stabilize/` | offline stabilization package, with `METHODS.md` |
@@ -427,7 +429,7 @@ is printed by `python -m limbusmap --protocol`. Details:
 | `analysis/tests/` | synthetic ground-truth and smoke tests |
 | `notebooks/` | the analysis notebooks, with their own README (`notebooks/README.md`) |
 | `benchmarks/` | camera, encoder and disk benchmarks, and GUI tests of the app |
-| `tests/` | tests of the recorder that need no camera: the focus overlay's sharpness measure, that recording with it on is bit-exact, the patient session and Map tab, and the Analysis tab and Review vessels (`python -m pytest tests`) |
+| `tests/` | tests of the recorder that need no camera: the focus overlay's sharpness measure, that recording with it on is bit-exact, the patient session and Map tab, the tutorial, and the Analysis tab and Review vessels (`python -m pytest tests`) |
 | `tools/` | building and fetching the reference-data release |
 | `installer/`, `assets/` | the Windows installer (`installer/README.md`) and the app icon |
 | `e2e/` | end-to-end tests of the installed app (`app_scenarios.py`, also the Self-Test) and of the installer (`run_e2e.py`) |
