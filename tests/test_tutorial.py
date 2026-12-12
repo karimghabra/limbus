@@ -320,6 +320,8 @@ def test_closing_it_stops_every_map_of_the_practice_session(desk):
     assert not any(j.running() for j in started), "a practice map is still being built"
     assert mt.idle() and mt.pending_quick is None and not mt.pending_bursts
     assert mt.folder == patient and mt.session_box.session == patient and win.output_dir == patient
+    said = (mt.session_box.result.text(), mt.progress.format())
+    assert said == ("", "idle") and mt.session_box.thumb.isHidden(), f"said of the patient's session: {said}"
     desk.wait(1.0)                                      # nothing of it comes back at the next poll
     assert mt.idle() and mt.folder == patient
 
@@ -331,6 +333,7 @@ def test_closing_it_leaves_a_patients_map_running(desk):
     mt.build_full()
     full = mt.job
     assert full.running()
+    progress = mt.progress.format()
     desk.click(tour.button)
     practice, burst = session_with_a_burst(desk, "TRY")
     mt.request_quick(burst)
@@ -341,6 +344,8 @@ def test_closing_it_leaves_a_patients_map_running(desk):
     assert full.running() and mt.job is full and mt.held is None, "the patient's map was stopped"
     assert mt.pending_quick is None and not mt.pending_bursts
     assert mt.folder == patient and mt.session_box.session == patient and win.output_dir == patient
+    assert mt.progress.format() == progress, "the progress of the patient's map was wiped"
+    assert mt.session_box.result.text() == "", "a practice quick map is still spoken of"
 
 
 def test_opening_or_closing_it_never_touches_a_running_recording(desk):

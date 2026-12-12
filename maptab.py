@@ -1420,15 +1420,22 @@ class MapTab(QtWidgets.QWidget):
         def within(path):
             return os.path.normcase(os.path.abspath(path) + os.sep).startswith(root)
 
-        if self.pending_quick and within(self.pending_quick):
+        quick = bool(self.pending_quick) and within(self.pending_quick)
+        if quick:
             self.pending_quick = None
         dropped = [p for p in self.pending_bursts if within(p[0])]
         self.pending_bursts = [p for p in self.pending_bursts if not within(p[0])]
         for burst_folder, names, _ in dropped:
             self.bursts_done.emit(burst_folder, names, -1)
-        for job in (self.held, self.job):
-            if job is not None and within(job.args[0]):
-                job.cancel()
+        jobs = [j for j in (self.held, self.job) if j is not None and within(j.args[0])]
+        for job in jobs:
+            job.cancel()
+        if quick or dropped or jobs:
+            self.session_box.show_result("", INFO)
+            if self.idle():
+                self.progress.setRange(0, 1)
+                self.progress.setValue(0)
+                self.progress.setFormat("idle")
         self._update_buttons()
 
     def _poll(self):
