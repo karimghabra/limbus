@@ -5,10 +5,13 @@ that carry the run's token, which is part of the address run_live prints.
     run_live(camera)                    anything with height, width and fps that gives frames when it is iterated
 """
 import collections
+import html
 import http.server
 import json
+import os
 import pathlib
 import secrets
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -39,7 +42,13 @@ class _Viewer:
         self.tracker, self.waiting, self.small, self.top = None, collections.deque(maxlen=200), max(1, round(width / 960)), None
         self.frame = self.update = self.map = None
         self.behind, self.text, self.seq, self.map_seq = None, "warming up", 0, 0
-        self.lock = threading.Condition()
+        self.lock, self.closed = threading.Condition(), False
+
+    def close(self):
+        """no more pictures come: the pages' streams end"""
+        with self.lock:
+            self.closed = True
+            self.lock.notify_all()
 
     def show(self, k, frame):
         """a small copy of frame k, drawn when its place is known"""
@@ -118,10 +127,10 @@ class _Viewer:
                 self.end_headers()
                 shown, name, make = -1, "seq" if asked.path == "/video" else "map_seq", viewer.video if asked.path == "/video" else viewer.average
                 try:
-                    while True:
+                    while not viewer.closed:
                         with viewer.lock:
-                            viewer.lock.wait_for(lambda: getattr(viewer, name) > max(shown, 0), timeout=5)
-                        if getattr(viewer, name) <= max(shown, 0):
+                            viewer.lock.wait_for(lambda: viewer.closed or getattr(viewer, name) > max(shown, 0), timeout=5)
+                        if viewer.closed or getattr(viewer, name) <= max(shown, 0):
                             continue
                         shown = getattr(viewer, name)
                         jpeg = cv2.imencode(".jpg", make(), [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
@@ -185,7 +194,7 @@ def run_live(source, settings=None, device="auto", port=8765, open_browser=False
     viewer = _Viewer(recording.width) if port else None
     tracker = LiveTracker(recording.height, recording.width, recording.fps, getattr(recording, "um_per_px", None), settings, device, models, memory_shares,
                           average_every=1.0 if port else None, listen=viewer and viewer.take, name=getattr(recording, "name", "camera"))
-    server = None
+    server = forward = None
     try:
         if viewer is not None:
             viewer.tracker = tracker
@@ -195,7 +204,10 @@ def run_live(source, settings=None, device="auto", port=8765, open_browser=False
             say(f"live view: {address}")
             if open_browser:
                 import webbrowser
-                webbrowser.open(address)
+                file, forward = tempfile.mkstemp(suffix=".html")     # for this account only: the address stays off the browser's command line
+                with os.fdopen(file, "w", encoding="utf8") as f:
+                    f.write(f'<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url={html.escape(address)}"><title>limbustrack live</title>')
+                webbrowser.open(pathlib.Path(forward).as_uri())
         k = 0
         for frame, due in _due(recording):
             if tracker.error:
@@ -208,6 +220,9 @@ def run_live(source, settings=None, device="auto", port=8765, open_browser=False
         return graph, tracker.image, tracker.report
     finally:
         tracker.close()
+        if forward is not None:
+            os.remove(forward)
         if server is not None:
+            viewer.close()
             server.shutdown()
             server.server_close()
