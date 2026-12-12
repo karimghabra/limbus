@@ -195,8 +195,9 @@ class Practice:
         return self.win.map_tab.session_box
 
     def _locked(self):
-        """What would let a practice burst into a patient's folder."""
-        return (self.win.browse_btn, self.win.review.browse_btn, self.box.open_btn)
+        """What would let a practice burst into a patient's folder, or a
+        patient's folder into view."""
+        return (self.win.browse_btn, self.win.review.browse_btn, self.box.open_btn, self.win.map_tab.choose_btn)
 
     # ---- the folder ----
     def enter(self):

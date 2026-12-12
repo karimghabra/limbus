@@ -253,7 +253,9 @@ def test_a_patients_session_is_set_aside_and_comes_back(desk):
     assert box.session is None and win.map_tab.folder is None
     assert not any("burst" in str(win.analysis_tab.source.itemData(i)) for i in range(win.analysis_tab.source.count()))
     # nothing can put a practice burst into a patient's folder
-    assert not (box.open_btn.isEnabled() or win.browse_btn.isEnabled() or win.review.browse_btn.isEnabled())
+    locked = (box.open_btn, win.browse_btn, win.review.browse_btn, win.map_tab.choose_btn)
+    assert not any(b.isEnabled() for b in locked)
+    assert {b.toolTip() for b in locked} == {"Close the tutorial to use this."}
     goto(tour, "record")
     desk.record(1.3)                                    # with the real camera, too
     made = bursts(desk.practice)
@@ -263,7 +265,8 @@ def test_a_patients_session_is_set_aside_and_comes_back(desk):
 
     desk.click(tour.close_btn)
     assert box.session == patient and win.output_dir == patient
-    assert box.open_btn.isEnabled() and win.browse_btn.isEnabled() and win.review.browse_btn.isEnabled()
+    assert all(b.isEnabled() for b in locked)
+    assert "Close the tutorial" not in "".join(b.toolTip() for b in locked)
     assert view.currentData() == "network"
     assert win.review.source.path == before[0] and win.map_tab.folder == patient
     desk.record(1.0)
