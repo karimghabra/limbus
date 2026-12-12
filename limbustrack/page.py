@@ -1,4 +1,5 @@
-"""Watching the live tracker in a browser page on this computer.
+"""Watching the live tracker in a browser page on this computer. The page and its pictures are given only to requests
+that carry the run's token, which is part of the address run_live prints.
 
     run_live("burst_...")               a recording, played at its own speed
     run_live(camera)                    anything with height, width and fps that gives frames when it is iterated
@@ -7,8 +8,10 @@ import collections
 import http.server
 import json
 import pathlib
+import secrets
 import threading
 import time
+import urllib.parse
 
 import numpy as np
 
@@ -24,9 +27,9 @@ h1{font-size:18px;margin:0 0 8px}h2{font-size:14px;font-weight:500;color:#9aa5b4
 <main><h1>limbustrack live</h1><div id="s">starting</div>
 <div><span class="k" style="background:#4ab4f2;margin-left:0"></span>traced<span class="k" style="background:#ffe066"></span>new or moved in the last 2 s
 <span class="k" style="background:#ff5c5c"></span>taken back<span class="k" style="background:#fff"></span>being traced now</div>
-<h2>The frames as they arrive</h2><img src="/video" alt="Live frames with the traced vessels drawn on them">
-<h2>The average of all frames so far</h2><img src="/map" alt="Averaged picture with the traced vessels"></main>
-<script>setInterval(async()=>{try{document.getElementById('s').textContent=(await (await fetch('/status')).json()).text}catch(e){}},500)</script></html>"""
+<h2>The frames as they arrive</h2><img src="/video?token={token}" alt="Live frames with the traced vessels drawn on them">
+<h2>The average of all frames so far</h2><img src="/map?token={token}" alt="Averaged picture with the traced vessels"></main>
+<script>setInterval(async()=>{try{document.getElementById('s').textContent=(await (await fetch('/status?token={token}')).json()).text}catch(e){}},500)</script></html>"""
 
 
 class _Viewer:
@@ -85,24 +88,35 @@ class _Viewer:
         return cv2.cvtColor(draw_update(self.update, picture, lambda P: P / 2), cv2.COLOR_RGB2BGR)
 
     def serve(self, port):
-        viewer = self
+        """(the server, the address of the page with this run's token)"""
+        viewer, token = self, secrets.token_urlsafe(32)
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def log_message(self, *_):
                 pass
 
+            def end_headers(self):
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.send_header("Cache-Control", "no-store")
+                super().end_headers()
+
             def do_GET(self):
                 import cv2
-                if self.path == "/status":
+                asked = urllib.parse.urlsplit(self.path)
+                given = urllib.parse.parse_qs(asked.query).get("token", [""])[0]
+                here = self.server.server_address[1]
+                if self.headers.get("Host", "").lower() not in (f"127.0.0.1:{here}", f"localhost:{here}") or not secrets.compare_digest(given.encode(), token.encode()):
+                    return self.send_error(403)
+                if asked.path == "/status":
                     return self.reply("application/json", json.dumps(dict(text=viewer.text)).encode())
-                if self.path == "/":
-                    return self.reply("text/html; charset=utf-8", PAGE.encode())
-                if self.path not in ("/video", "/map"):
+                if asked.path == "/":
+                    return self.reply("text/html; charset=utf-8", PAGE.replace("{token}", token).encode())
+                if asked.path not in ("/video", "/map"):
                     return self.send_error(404)
                 self.send_response(200)
                 self.send_header("Content-Type", STREAM)
                 self.end_headers()
-                shown, name, make = -1, "seq" if self.path == "/video" else "map_seq", viewer.video if self.path == "/video" else viewer.average
+                shown, name, make = -1, "seq" if asked.path == "/video" else "map_seq", viewer.video if asked.path == "/video" else viewer.average
                 try:
                     while True:
                         with viewer.lock:
@@ -126,7 +140,7 @@ class _Viewer:
         server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)      # this computer only
         server.daemon_threads = True
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        return server
+        return server, f"http://127.0.0.1:{server.server_address[1]}/?token={token}"
 
 
 # -------------------------------------------------------------------- putting it together
@@ -175,13 +189,13 @@ def run_live(source, settings=None, device="auto", port=8765, open_browser=False
     try:
         if viewer is not None:
             viewer.tracker = tracker
-            server = viewer.serve(port)
+            server, address = viewer.serve(port)
         tracker.start()
         if port:
-            say(f"live view: http://localhost:{port}/")
+            say(f"live view: {address}")
             if open_browser:
                 import webbrowser
-                webbrowser.open(f"http://localhost:{port}/")
+                webbrowser.open(address)
         k = 0
         for frame, due in _due(recording):
             if tracker.error:

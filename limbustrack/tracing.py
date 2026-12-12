@@ -833,14 +833,14 @@ class Tracer:
     def retract(self, t, a, b, why=""):
         """points a..b of t go: the memory no longer shows a vessel there. What lies before the stretch stays track t with
         a loose end, what lies after it becomes a new track; whatever was attached to the stretch is let go and tried
-        again. A track being drawn right now is left alone."""
+        again. A track being drawn right now is left alone. Returns whether the stretch was taken back."""
         if t.dead or t.active:
-            return
+            return False
         t.even()
         n = len(t.points)
         a, b = max(int(a), 0), min(int(b), n - 1)
         if b < a:
-            return
+            return False
         P, R, tail = np.asarray(t.points, float), t.radii(), None
         keep_head, keep_tail = a >= 2, n - 1 - b >= 2
         if keep_tail:
@@ -926,6 +926,7 @@ class Tracer:
         self.counts["retracted"] += 1
         if self.on_cut is not None:
             self.on_cut(t.id, a, b, tail.id if tail else None, keep_head)
+        return True
 
     # ================================================================ the end
     def result(self):

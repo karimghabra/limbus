@@ -29,6 +29,9 @@ limbustrack draw network.json picture.png --colour confidence
 limbustrack check network.json               # does the file keep the rules of the schema?
 ```
 
+`limbustrack live` prints the address of its page. The page is served on this computer only (127.0.0.1) and only to
+requests that carry the token in that address, a new one for every run: whoever has the address can watch the frames.
+
 ```python
 import limbustrack as lt
 

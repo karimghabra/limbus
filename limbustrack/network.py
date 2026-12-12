@@ -111,7 +111,7 @@ def vessel_heat(net, darkness, motion, seen):
         if H * W <= TILE_AREA:
             try:
                 o = net(x).float()[0]
-            except torch.OutOfMemoryError:              # not enough room on the card in one piece
+            except torch.cuda.OutOfMemoryError:              # not enough room on the card in one piece
                 torch.cuda.empty_cache()
         if o is None:
             o = torch.empty((4, H, W), dtype=torch.float32, device=x.device)

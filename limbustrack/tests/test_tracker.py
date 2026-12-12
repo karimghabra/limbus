@@ -78,6 +78,31 @@ def test_a_stretch_the_picture_no_longer_shows_is_taken_back(run):
     assert tracer.view.drawn[0].sum() < drawn
 
 
+def test_only_a_stretch_that_left_the_network_is_reported_as_taken_back(truth, video):
+    tracker = phantom.tracker(truth)
+    for frame in video[0]:
+        tracker.feed(frame)
+    tracker.finish()
+    loop = tracker.loop
+    t = max((t for t in loop.tracer.tracks if not t.dead), key=lambda t: len(t.points))
+    n = len(t.points)
+    ask = np.arange(n // 2 - 6, n // 2 + 7, 3)
+    assert n > 42                                                   # the checked points lie clear of both ends
+    points = lambda: sum(len(o.points) for o in loop.tracer.tracks if not o.dead)
+
+    def check_sees_nothing():                                       # every checked point is answered from far off any vessel
+        before, told, counted = points(), len(loop.taken_back), loop.counts["taken_back_points"]
+        answers = loop.view.ask(*np.full((2, len(ask)), -500.0), np.zeros(len(ask)), np.ones(len(ask)))
+        loop._apply_check(dict(track=t.id, ask=ask, span=(int(ask[0]), int(ask[-1])), round=0, version=loop._side(t).version), answers)
+        return before - points(), sum(len(P) for _, P in loop.taken_back[told:]), loop.counts["taken_back_points"] - counted
+
+    t.active = True                                                 # a head is drawing the line: it is left alone
+    assert check_sees_nothing() == (0, 0, 0) and len(t.points) == n
+    t.active = False
+    gone, told, counted = check_sees_nothing()
+    assert gone == told == counted and gone >= len(ask) and len(t.points) < n
+
+
 def test_no_network_without_enough_frames(truth, video):
     t = phantom.tracker(truth)
     for frame in video[0][:4]:

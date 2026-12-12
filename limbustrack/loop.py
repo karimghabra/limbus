@@ -231,9 +231,9 @@ class Loop:
             self._move(t, side, idx[~bad], off[~bad], np.array([q.diameter for q in answers])[~bad], check["span"])
         for a, b in reversed(self._gone_stretches(idx, bad, n)):
             points = np.asarray(t.points, float)[a:b + 1].copy()
-            tr.retract(t, a, b, why="check")
-            self.taken_back.append((self.clock.now(), points))
-            self.counts["taken_back_points"] += b - a + 1
+            if tr.retract(t, a, b, why="check"):
+                self.taken_back.append((self.clock.now(), points))
+                self.counts["taken_back_points"] += b - a + 1
             if t.dead:
                 break
 
