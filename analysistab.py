@@ -594,6 +594,9 @@ class AnalysisTab(QtWidgets.QWidget):
         self.net_check.setToolTip("The burst's final network over every step")
         self.net_check.toggled.connect(lambda _on: self._network_overlay())
         bar.addWidget(self.net_check)
+        bar.addStretch(1)
+        ml.addLayout(bar)
+        bar = QtWidgets.QHBoxLayout()       # a second row: one would be wider than a laptop's screen
         self.mode = QtWidgets.QComboBox()
         self.mode.addItem("by speed", "speed")
         self.mode.addItem("by diameter class", "diameter")

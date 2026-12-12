@@ -1411,6 +1411,16 @@ class MapTab(QtWidgets.QWidget):
             self.job.cancel()
         self._update_buttons()
 
+    def drop_quick_maps(self, folder):
+        """no quick map of a burst inside `folder` left waiting or running
+        (the tutorial's practice bursts, once it is closed)"""
+        root = os.path.normcase(os.path.abspath(folder)) + os.sep
+        if self.pending_quick and os.path.normcase(self.pending_quick).startswith(root):
+            self.pending_quick = None
+        job = self.job
+        if job is not None and job.kind == "quick" and os.path.normcase(os.path.abspath(job.args[0]) + os.sep).startswith(root):
+            job.cancel()
+
     def _poll(self):
         """keep a running job out of the camera's way, and start what waits"""
         if self.env == "checking" and self._env_result:

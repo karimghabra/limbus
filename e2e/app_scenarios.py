@@ -36,13 +36,18 @@ amount, through the app's own grab thread, preview, writers and analysis:
                (a burst recorded meanwhile drops no frame) and draws its
                network; the Analysis tab pages through every step of it,
                keeping the view from step to step
+  tutorial     offered at first start, in no one's way until answered; each
+               step done as a person would and confirmed by the app; what is
+               recorded meanwhile goes to the practice folder, marked as
+               practice, and closing it puts everything back; the practice
+               picture stands in for a camera
   camera       if a Basler camera is plugged in: it connects through pylon and
                records a short video and burst (skipped otherwise)
   closing      the window closes, leaving no process behind
 
 usage: python e2e/app_scenarios.py [--work DIR] [--keep] [--pause]
                                    [--report FILE] [--expect-installed]
-                                   [--only {map,analysis}]
+                                   [--only {map,analysis,tutorial}]
 
 The Start-menu shortcut "LIMBUS Self-Test" runs this with --pause. Exit code
 0 when every check passes; a JSON report of each check goes to --report.
@@ -71,7 +76,7 @@ ap.add_argument("--report", help="write a JSON report of every check here")
 ap.add_argument("--expect-installed", action="store_true",
                 help="fail, rather than skip, the checks that only apply to an installed copy")
 ap.add_argument("--timeout", type=float, default=90, help="minutes before giving up (default 90)")
-ap.add_argument("--only", choices=["map", "analysis"],
+ap.add_argument("--only", choices=["map", "analysis", "tutorial"],
                 help="run only these scenarios (with the environment, the replay camera and closing)")
 ARGS = ap.parse_args()
 
@@ -1154,6 +1159,117 @@ def find_and_page(rv, mt, at):
     shot(win, "analysis_steps")
 
 
+@step("tutorial")
+def tutorial():
+    tour, box = win.tour, win.map_tab.session_box
+    check(tour.strip.isVisible() and "New to LIMBUS" in tour.strip_text.text() and not tour.is_open(),
+          "the tutorial is offered at first start and nothing waited for an answer")
+    quick = box.quick_check.isChecked()
+    box.quick_check.setChecked(False)               # the map scenario covers the quick map
+    ask = QtWidgets.QInputDialog.getText
+    QtWidgets.QInputDialog.getText = staticmethod(lambda *a, **k: ("PRACTICE-E2E", True))
+    try:
+        do_tutorial(tour, box)
+    finally:
+        QtWidgets.QInputDialog.getText = ask
+        tour.close()
+        wait_for(lambda: not tour.practice.on, 30)
+        box.quick_check.setChecked(quick)
+        check(use_scene(frames, "Replay (e2e)"), "back to the replay camera")
+
+
+def do_tutorial(tour, box):
+    real = set(glob.glob(os.path.join(RECORDINGS, "**", "burst_*"), recursive=True))
+    win.focus_check.setChecked(True)
+    win.record_mode.setCurrentIndex(win.record_mode.findData("burst"))
+    tour.strip_yes.click()
+    pump(0.5)
+
+    def confirmed(step, what, seconds=15):
+        ok = wait_for(lambda: step in tour.done, seconds)
+        check(tour.step.id == step and ok, f"{tour.step.title}: {what}", tour.status_label.text())
+        shot(win, f"tutorial_{tour.at + 1:02d}_{step}")
+        tour.next_btn.click()
+        pump(0.4)
+
+    confirmed("camera", "the live picture is confirmed")
+    confirmed("brightness", "a well lit picture is confirmed")
+    confirmed("focus", "a sharp picture is confirmed")
+
+    pedal, trainer, dev, B = win.pedal, tour.extra, 0x7EDA2, 0x42
+    pedal._known[dev] = True                        # a stand-in pedal, as in the foot pedal scenario
+    pedal._add(dev)
+    pump(0.5)
+    check("Pedal found" in tour.status_label.text(), "a plugged-in pedal is seen", tour.status_label.text())
+    for seconds in (0.4, 2.0):
+        pedal._key(dev, B, False)
+        pump(seconds)
+        down = "DOWN" in trainer.lamp.text() and not win.recording
+        pedal._key(dev, B, True)
+        pump(0.3)
+        check(down and "UP" in trainer.lamp.text(),
+              f"held {seconds} s, it lights the lamp and records nothing; released, the lamp goes out")
+    check(trainer.last_s is not None and 1.9 < trainer.last_s < 3.5, f"the practice hold is timed ({trainer.last_s})")
+    confirmed("pedal", "press, hold and release are confirmed")
+    pedal._known.pop(dev)
+    pedal._pedals.discard(dev)
+    pedal.present_changed.emit(pedal.present)
+
+    box.new_btn.click()
+    confirmed("session", "the session is confirmed")
+    win._record_pressed()
+    pump(2.0)
+    win._record_released()
+    wait_for(lambda: not win.map_tab.capturing(), 60)
+    confirmed("record", "the first burst is confirmed")
+    folder = os.path.join(WORK, "practice", "recordings", "PRACTICE-E2E")
+    made = glob.glob(os.path.join(folder, "burst_*"))
+    if check(len(made) == 1, f"it is in the practice folder ({len(made)})", folder):
+        check_burst("Practice burst", made[0], int(0.8 * 2 * FPS))
+        with open(os.path.join(made[0], "manifest.json"), encoding="utf-8") as f:
+            check(json.load(f).get("practice") is True, "its manifest says it is practice")
+    for step, tab in (("map", win.map_tab), ("review", win.review), ("analysis", win.analysis_tab)):
+        win.tabs.setCurrentWidget(tab)
+        pump(0.4)
+        if step == "review":
+            win.review.play_btn.click()
+            pump(0.5)
+        confirmed(step, "its tab is confirmed")
+    check(tour.step.id == "finish" and "every step" in tour.status_label.text(), "every step is done",
+          tour.status_label.text())
+    shot(win, "tutorial_10_finish")
+    tour.next_btn.click()
+    pump(0.5)
+    now = set(glob.glob(os.path.join(RECORDINGS, "**", "burst_*"), recursive=True))
+    check(win.output_dir == RECORDINGS and box.session is None and now == real,
+          "finished, recordings go to the normal folder again, and it holds nothing new")
+    check(not tour.strip.isVisible() and tour.button.isVisible(), "it is not offered again; its button stays")
+
+    # without a camera: the practice picture, too dark and blurred until set
+    cr.make_backend = MAKE_BACKEND
+    tour.restart()
+    tour.open()
+    tour.practice.start_picture()
+    check(wait_for(lambda: "camera" in tour.done and tour.practice.showing, 20), "the practice picture stands in for a camera")
+    tour.go(1)
+    pump(1.5)
+    check("brightness" not in tour.done, "it starts too dark", tour.status_label.text())
+    shot(win, "tutorial_practice_dark")
+    win.auto_exp.setChecked(True)
+    check(wait_for(lambda: "brightness" in tour.done, 15), "Auto brightness sets it right", tour.status_label.text())
+    tour.go(2)
+    pump(1.5)
+    check("focus" not in tour.done, "it starts out of focus", tour.status_label.text())
+    tour.extra.slider.setValue(70)
+    check(wait_for(lambda: "focus" in tour.done, 15), "the practice focus makes it sharp", tour.status_label.text())
+    shot(win, "tutorial_practice_sharp")
+    fps = win.cam_thread.measured_fps
+    check(fps > 20, f"it runs at {fps:.0f} frames a second")
+    tour.close()
+    pump(0.5)
+    check(not tour.practice.showing and win.output_dir == RECORDINGS, "closing the tutorial takes the picture away")
+
+
 @step("closing")
 def closing():
     if INSTALLED and cr.INSTALLED:
@@ -1205,6 +1321,7 @@ def main():
         live_view(info.get("cuda", False))
         session_map()
         analysis()
+        tutorial()
     real_camera()
     closing()
 

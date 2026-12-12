@@ -10,6 +10,11 @@ the key it types, so
   - it works while another window has the focus, and
   - the keystrokes it types are kept out of LIMBUS's own fields.
 
+A pedal of a model not listed in PEDAL_IDS can be added while the app runs:
+watch_keys() tells which device the next keystroke comes from, and
+set_models() makes a device's USB ID count as a pedal (tutorial/pedal.py asks
+for a press of each, so that a keyboard is never taken for a pedal).
+
 Windows only: elsewhere FootPedal.available is False and start() does
 nothing. Set LIMBUS_PEDAL_DEBUG=1 to print what the pedal sends.
 """
@@ -17,6 +22,7 @@ nothing. Set LIMBUS_PEDAL_DEBUG=1 to print what the pedal sends.
 import collections
 import ctypes
 import os
+import re
 import sys
 import time
 
@@ -111,7 +117,7 @@ if sys.platform == "win32":
             return ""
         return buf.value
 
-    def list_pedals():
+    def list_pedals(models=()):
         """Device handles of the foot pedals plugged in now."""
         item = ctypes.sizeof(RAWINPUTDEVICELIST)
         count = wintypes.UINT(0)
@@ -124,12 +130,19 @@ if sys.platform == "win32":
             return set()
         return {int(d.hDevice) for d in devices[:n]
                 if d.dwType == RIM_TYPEKEYBOARD and d.hDevice
-                and is_pedal_name(device_name(d.hDevice))}
+                and is_pedal_name(device_name(d.hDevice), models)}
 
 
-def is_pedal_name(name):
+def is_pedal_name(name, models=()):
     name = (name or "").upper()
-    return any(ids in name for ids in PEDAL_IDS)
+    return any(ids in name for ids in (*PEDAL_IDS, *models))
+
+
+def usb_id(name):
+    """The USB ID ("VID_xxxx&PID_xxxx") in a device path, None if it has
+    none: a laptop's built-in keyboard, say, or a Bluetooth one."""
+    m = re.search(r"VID_[0-9A-F]{4}&PID_[0-9A-F]{4}", (name or "").upper())
+    return m.group(0) if m else None
 
 
 _KEY_EVENTS = {QtCore.QEvent.ShortcutOverride: False,
@@ -176,6 +189,9 @@ class FootPedal(QtCore.QObject):
         self._native = None
         self._pedals = set()     # device handles of the pedals plugged in
         self._known = {}         # device handle -> is it a pedal
+        self.models = ()         # USB IDs that count as pedals besides PEDAL_IDS
+        self._watcher = None     # called with every key press, see watch_keys
+        self._watched_down = set()
         self._held = set()       # (device, key) pairs held down right now
         # pedal keystrokes whose ordinary key message is still to come:
         # (virtual key, is a release, when)
@@ -196,6 +212,29 @@ class FootPedal(QtCore.QObject):
     def listening(self):
         return self._hwnd is not None
 
+    def set_models(self, models):
+        """USB IDs (as usb_id gives them) that count as pedals besides
+        PEDAL_IDS, from now on."""
+        self.models = tuple(m for m in (usb_id(m) for m in models) if m)
+        if self._hwnd is None:
+            return
+        was, was_held = self.present, self.held
+        self._pedals = list_pedals(self.models)
+        self._known = {h: True for h in self._pedals}
+        self._held = {k for k in self._held if k[0] in self._pedals}
+        if was_held and not self._held:
+            self._later(self.released.emit)
+        if self.present != was:
+            self._later(self.present_changed.emit, self.present)
+
+    def watch_keys(self, watcher):
+        """Until called again with None: watcher(device path, virtual key)
+        hears each key pressed on any keyboard or pedal (not its repeats),
+        and those keystrokes are kept out of the app and do nothing else.
+        For finding out which device is the pedal."""
+        self._watcher = watcher
+        self._watched_down.clear()
+
     def start(self, window):
         """Listen for pedals. window is a top-level widget: Windows delivers
         the keyboards' raw input to it, focused or not."""
@@ -214,7 +253,7 @@ class FootPedal(QtCore.QObject):
         app = QtCore.QCoreApplication.instance()
         app.installNativeEventFilter(self._native)
         app.installEventFilter(self)      # to drop the keys the pedal types
-        self._pedals = list_pedals()
+        self._pedals = list_pedals(self.models)
         self._known = {h: True for h in self._pedals}
         if DEBUG:
             print(f"foot pedal: listening, {len(self._pedals)} pedal(s) "
@@ -289,10 +328,25 @@ class FootPedal(QtCore.QObject):
         if raw.header.dwType != RIM_TYPEKEYBOARD:
             return
         device = int(raw.header.hDevice or 0)
-        if not self._is_pedal(device):
-            return
         kb = raw.keyboard
-        self._key(device, kb.VKey, bool(kb.Flags & RI_KEY_BREAK))
+        up = bool(kb.Flags & RI_KEY_BREAK)
+        if (self._watcher is not None and device
+                and (device, kb.VKey) not in self._held):
+            self._watched(device_name(device), kb.VKey, up)
+        elif self._is_pedal(device):
+            self._key(device, kb.VKey, up)
+
+    def _watched(self, name, vkey, up):
+        self._pending.append((vkey, up, time.monotonic()))
+        if up:
+            self._watched_down.discard((name, vkey))
+        elif (name, vkey) not in self._watched_down:
+            self._watched_down.add((name, vkey))
+            self._later(self._tell_watcher, name, vkey)
+
+    def _tell_watcher(self, name, vkey):
+        if self._watcher is not None:
+            self._watcher(name, vkey)
 
     def _key(self, device, vkey, up):
         """One keystroke from a pedal: a press, a repeat or a release."""
@@ -317,14 +371,16 @@ class FootPedal(QtCore.QObject):
             return False         # injected input (SendInput) has no device
         known = self._known.get(device)
         if known is None:
-            known = self._known[device] = is_pedal_name(device_name(device))
+            known = self._known[device] = is_pedal_name(device_name(device),
+                                                        self.models)
             if known:
                 self._add(device)
         return known
 
     def _on_device_change(self, kind, device):
         if kind == GIDC_ARRIVAL:
-            pedal = self._known[device] = is_pedal_name(device_name(device))
+            pedal = self._known[device] = is_pedal_name(device_name(device),
+                                                        self.models)
             if pedal:
                 self._add(device)
         elif kind == GIDC_REMOVAL:

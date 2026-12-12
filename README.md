@@ -31,6 +31,28 @@ Desktop, or run:
 ./run.sh
 ```
 
+## First time? The tutorial
+
+The first time the app opens it offers a guided tutorial. **? Tutorial**, at
+the top right of the window, opens it again at any time. It goes one step at
+a time, and the app checks each one: the camera, the brightness, the focus,
+the foot pedal, a patient session, a first burst, then the Map, Review and
+Analysis tabs. A step can be skipped or repeated, and the tutorial goes on
+later from where it was closed.
+
+- **Recordings stay apart from patients'.** While the tutorial is open,
+  recordings go to a practice folder beside the recordings folder
+  (`practice\recordings`; installed: `Documents\LIMBUS\practice`), and each
+  burst's `manifest.json` says `"practice": true`. A patient session that was
+  open comes back when the tutorial is closed. A recording that is running
+  when it is opened or closed is not touched.
+- **No camera needed.** A drawn practice picture can stand in for one. It
+  reacts to the exposure controls and has a focus slider.
+- **No pedal needed.** A button can be held in its place.
+
+The steps are listed in `tutorial/steps.py`; adding one there is all a new
+step needs.
+
 ## How to use it
 
 1. The live camera image appears automatically when the app opens. If more
@@ -54,8 +76,11 @@ Desktop, or run:
    records and the pedal's "b" never lands in LIMBUS's fields. In other
    programs the pedal still types its letter; if that matters, program it
    to send an unused key such as F13 with the pedal maker's tool. Pressing
-   the pedal during a tapped-on recording stops it. Supported pedals are
-   listed in `foot_pedal.py` (`PEDAL_IDS`).
+   the pedal during a tapped-on recording stops it. Known pedals are
+   listed in `foot_pedal.py` (`PEDAL_IDS`). Another model can be added in
+   the tutorial's foot pedal step (**My pedal is not found**): press the
+   pedal, then the keyboard's space bar, so that LIMBUS can tell them
+   apart. The same step removes it again.
 3. **📷 Snapshot** saves a single still image (`.png`).
    **Stabilize the live view** (under it) holds the picture steady against
    eye motion while you aim and focus: every frame is registered on the
