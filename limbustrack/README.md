@@ -92,10 +92,9 @@ are loaded (some seconds); until `run.ready`, frames are refused and counted. If
 
 `assemble.py` uses `limbusmap`'s code for meeting places, which is why `pip install .` installs both.
 
-### Two steps that can be exchanged
+### Two steps after the tracing
 
-- **Pruning** decides which lines are not worth keeping. `Settings().change(prune=dict(stage="off"))` keeps them all;
-  `register_pruner(name, function)` adds another rule.
+- **Pruning** decides which lines are not worth keeping. `Settings().change(prune=dict(on=False))` keeps them all.
 - **Refining** would move the whole finished network at once to fit the picture better. `lt.refine(graph, image)` is the
   place for it, and **there is no such step yet**: the call says so (`RefinerNotAvailable`) until one is added with
   `register_refiner`.
@@ -108,4 +107,8 @@ LIMBUSTRACK_SLOW=1 pytest limbustrack/tests              # also the trained netw
 ```
 
 The tests draw a small eye with a known network and let that network answer in place of the trained ones. The bundled
-clip (`data/synthetic_clip.npz`) is synthetic too; nothing here comes from a patient.
+clip (`data/synthetic_clip.npz`) is synthetic too. No patient picture is shown anywhere in this package; the spec
+sheet's timing trace comes from a recording of an eye, and holds times and lengths only.
+
+After a change to the tracker or to `tools/spec_sheet.html`, build the spec sheet again (it needs the weights):
+`python -m limbustrack.tools.spec_sheet`. Its accuracy and speed figures are typed in, the same as in `docs/specification.md`.

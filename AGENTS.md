@@ -26,6 +26,11 @@ This file is the project's committed home for project-intrinsic agent knowledge:
 - `notebooks/foundation.py` §18-§30 explain and run limbusmap's annotation by calling it (`limbusmap/field.py` builds the
   fit's inputs from the notebook); notebooks embedding it pass `defs={"SHOW_ANNOTATION": False}`.
   `python notebooks/tests/test_annotation.py` (~2 min) and `test_foundation.py` cover it.
+- Live tracker: `limbustrack/` (README there; `docs/graph-schema.md` is the network format, `docs/specification.md` the
+  measured figures with their test sets). Weights are outside git (`docs/weights.md`); `pytest limbustrack/tests` needs
+  none, `LIMBUSTRACK_SLOW=1` adds the trained networks. The counted-clock `Tracker` must stay repeatable: listeners
+  (`on_update`, `replay.record`) may not change a run. After changing the tracker or `tools/spec_sheet.html`, rebuild
+  `docs/spec-sheet.html` with `python -m limbustrack.tools.spec_sheet`.
 - Notebooks are marimo files; `marimo check notebooks/<name>.py` catches names defined in two cells.
 
 ## Maintaining this file

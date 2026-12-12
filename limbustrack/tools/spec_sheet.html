@@ -1,0 +1,421 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>limbustrack 0.1.0: animated specification</title>
+<style>
+:root{--page:#f5f7f9;--sheet:#fff;--ink:#17212b;--soft:#51606f;--rule:#d3dae1;--faint:#e8edf1;--blue:#257de0;--orange:#d95b16;--film:#0c1016;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--page:#0e1318;--sheet:#151c23;--ink:#e6ebf0;--soft:#a3b0bd;--rule:#2d3843;--faint:#202932;--blue:#5aa5f2;--orange:#f58b4c;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;-webkit-text-size-adjust:100%}
+main{max-width:1120px;margin:0 auto;padding:40px 24px 64px}
+h1{font-size:clamp(1.9rem,1.4rem + 2.2vw,2.9rem);line-height:1.1;letter-spacing:-.02em;margin:0 0 .5rem;text-wrap:balance}
+h2{font-size:1.45rem;line-height:1.2;letter-spacing:-.01em;margin:0 0 .6rem;text-wrap:balance}
+h3{font-size:1rem;margin:0 0 .25rem}
+p{margin:0 0 .8rem;max-width:68ch}
+a{color:var(--blue)}
+code{font:.88em ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;overflow-wrap:anywhere}
+.lead{font-size:1.15rem;max-width:60ch}
+.top{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:end;justify-content:space-between;padding-bottom:24px}
+.soft,figcaption,.note{color:var(--soft);font-size:.9rem}
+section{border-top:1px solid var(--rule);padding:36px 0 28px}
+.side{display:grid;grid-template-columns:minmax(0,19rem) minmax(0,1fr);gap:20px 40px}
+figure{margin:0;min-width:0}
+figcaption{margin-top:10px;max-width:80ch}
+canvas{display:block;width:100%;background:var(--film);border-radius:3px}
+.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.three{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px}
+.name{max-width:none;font-size:.88rem;font-weight:600;margin:0 0 6px;display:flex;justify-content:space-between;gap:8px}
+.name span{font-weight:400;color:var(--soft);font-variant-numeric:tabular-nums}
+.bar{display:flex;align-items:center;gap:12px;margin-top:12px}
+button{font:inherit;font-size:.9rem;color:var(--ink);background:var(--sheet);border:1px solid var(--rule);border-radius:6px;min-height:44px;padding:0 14px;cursor:pointer}
+button:hover{border-color:var(--blue)}
+button:focus-visible,input:focus-visible,a:focus-visible,.scroll:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+.bar button{min-width:88px}
+input[type=range]{flex:1;min-width:0;height:44px;accent-color:var(--blue);margin:0;cursor:pointer}
+.say{min-height:3.1em;margin:10px 0 0;font-size:.98rem;max-width:80ch;font-variant-numeric:tabular-nums}
+.key{display:flex;flex-wrap:wrap;gap:4px 18px;margin:10px 0 0;padding:0;list-style:none;font-size:.88rem}
+.key li{display:flex;align-items:center;gap:7px}
+.key i{width:16px;height:4px;border-radius:2px;flex:none;outline:1px solid #7a869266}
+.key i.dot{width:10px;height:10px;border-radius:50%}.key i.sq{width:10px;height:10px;border-radius:1px}
+.key i.ring{width:10px;height:10px;border-radius:50%;background:none!important;border:2px solid #8b97a4;outline:0}
+.key i.x{width:12px;height:12px;border-radius:0;outline:0;background:linear-gradient(45deg,transparent 41%,#35a635 41% 59%,transparent 59%),linear-gradient(-45deg,transparent 41%,#35a635 41% 59%,transparent 59%)!important}
+.step{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:16px}
+.small{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;align-content:start}
+.small p{min-height:2.6em;display:flex;align-items:end;font-size:.78rem;line-height:1.3;margin:0 0 4px;color:var(--soft)}
+.read{display:grid;grid-template-columns:1fr auto;margin:12px 0 0;font-size:.92rem;font-variant-numeric:tabular-nums}
+.read dt,.read dd{margin:0;padding:4px 0;border-top:1px solid var(--faint)}.read dt{color:var(--soft)}.read dd{text-align:right;font-weight:600}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:.95rem;font-variant-numeric:tabular-nums}
+th,td{text-align:left;vertical-align:top;padding:9px 14px 9px 0;border-top:1px solid var(--faint)}
+thead th{border-top:0;border-bottom:1px solid var(--rule);font-size:.86rem;color:var(--soft);font-weight:600;vertical-align:bottom}
+tbody th{font-weight:400}
+.glance th{width:9.5rem;color:var(--soft)}
+td.n{white-space:nowrap}
+.share{display:grid;grid-template-columns:3.2rem minmax(60px,1fr);align-items:center;gap:6px}
+.share b{font-weight:600}
+.share i{display:block;height:10px;border-radius:0 4px 4px 0;background:var(--blue)}.share.weak i{background:var(--orange)}
+tr.group th{font-weight:600;padding-top:20px;border-top:0}
+.limits{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px 40px;padding:0;margin:8px 0 0;list-style:none}
+.limits p{margin:0}
+.plot{position:relative;background:var(--sheet);border:1px solid var(--rule);border-radius:3px;padding:14px 12px 6px}
+.plot svg{display:block;width:100%;overflow:visible}
+.plot text{fill:var(--soft);font-size:12px;font-variant-numeric:tabular-nums}.plot text.t{fill:var(--ink);font-size:13px;font-weight:600}
+.tip{position:absolute;pointer-events:none;background:var(--sheet);border:1px solid var(--rule);border-radius:4px;padding:6px 9px;font-size:.84rem;line-height:1.4;box-shadow:0 2px 8px #0003;white-space:nowrap;font-variant-numeric:tabular-nums}
+.wide{min-width:170px}
+[hidden]{display:none!important}
+@media (max-width:820px){main{padding:24px 16px 48px}.side,.step,.limits{grid-template-columns:minmax(0,1fr)}.three{grid-template-columns:minmax(0,1fr)}.glance th{width:6.2rem}section{padding:28px 0 22px}}
+@media (max-width:560px){.pair{grid-template-columns:minmax(0,1fr)}#check .name{min-height:3.1em;align-items:end}.say{min-height:4.7em}th,td{padding-right:10px}.wide{min-width:0;width:34%}.share{grid-template-columns:2.9rem minmax(30px,1fr)}}
+@media print{.bar,#all{display:none}section{break-inside:avoid}}
+</style>
+</head>
+<body>
+<main>
+<header class="top">
+  <div>
+    <h1>limbustrack</h1>
+    <p class="lead">Reads slit-lamp video of the conjunctiva, holds the picture still although the eye moves, and draws the network of blood vessels while the video plays.</p>
+    <p class="soft">Specification of version 0.1.0. All moving pictures come from one real run of the tracker on a synthetic eye, whose vessels are known exactly. No patient picture is shown; the timing in “Keeping up with the camera” comes from a recording of an eye.</p>
+  </div>
+  <button id="all" type="button">Pause all</button>
+</header>
+<noscript><p>The moving pictures need JavaScript. The text and the tables do not.</p></noscript>
+
+<section id="grow">
+  <h2>From video to vessel network</h2>
+  <figure>
+    <div class="pair">
+      <div><p class="name">What the camera sees <span data-out="cam"></span></p><canvas data-ratio="1.3636" data-c="cam" role="img" aria-label="Raw video: grainy, and shaking with the eye"></canvas></div>
+      <div><p class="name">What the tracker makes of it <span data-out="net"></span></p><canvas data-ratio="1.3636" data-c="net" role="img" aria-label="The averaged picture, held still, with the vessel lines growing on it"></canvas></div>
+    </div>
+    <div class="bar"></div>
+    <p class="say"></p>
+    <ul class="key"><li><i style="background:#ffe066"></i>just drawn</li><li><i style="background:#4ab4f2"></i>drawn</li><li><i class="dot" style="background:#fff"></i>a head at work</li><li><i style="background:#ff5c5c"></i>left out at the end</li><li><i class="dot" style="background:#ffa51f"></i>bifurcation</li><li><i class="sq" style="background:#f078d8"></i>merge</li><li><i class="ring"></i>undecided</li><li><i class="x"></i>crossover</li></ul>
+    <figcaption>The bundled synthetic clip: 2.5 s of video, 1.6 × 1.1 mm, shown three times slower than it was filmed. In this run one call of the step network counts as 1/70 s, about what it takes on an RTX 3080. The clip was chosen to show the steps, not to measure accuracy.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>At a glance</h2>
+  <div class="scroll" tabindex="0" role="region" aria-label="At a glance"><table class="glance"><tbody>
+    <tr><th>Goes in</th><td>Grey video: a folder of TIFF frames, or frames one by one from any camera. Made for 1920 × 632 px, 59 frames a second, 3.26 µm a pixel.</td></tr>
+    <tr><th>Comes out</th><td>A graph in one JSON file: vessels with centreline, width, flow direction and confidence, and the places where they split, join or cross. Also the averaged picture.</td></tr>
+    <tr><th>Finds</th><td>Of vessels 20 µm and wider, 89 % of the length; 97 % of what it draws is a real vessel. <span class="soft">Six synthetic recordings it never learned from (test_V4).</span></td></tr>
+    <tr><th>Speed</th><td>Three to four updates a second. About a second behind the camera once it has caught up, which takes about half a minute. <span class="soft">RTX 3080, one 43 s recording of an eye.</span></td></tr>
+    <tr><th>Weak at</th><td>Places where vessels meet: fewer than half of the true ones are found, and the type is right for 62 % of those it gives a type. <span class="soft">Same six recordings.</span></td></tr>
+  </tbody></table></div>
+</section>
+
+<section id="step">
+  <h2>How one step is taken</h2>
+  <div class="side">
+    <div>
+      <p>A <b>head</b> is a point that follows one vessel. At every step it cuts two patches out of the averaged picture, turned so that its own heading points right, and asks a trained <b>step network</b>:</p>
+      <p>Which ways does the vessel leave the small circle around me? Am I on a vessel at all, how wide is it, and how far am I from its middle? Has somebody drawn this already?</p>
+      <p>It moves on by about the vessel’s radius in the likeliest direction ahead, shifts towards the middle, and asks again. Dozens of heads do this at once, and each sees what the others have drawn.</p>
+      <p>When a head reaches a vessel that is drawn already, it tries to walk on in its own direction. If a vessel goes on beyond, the two only cross.</p>
+    </div>
+    <figure>
+      <div class="step">
+        <div><p class="name">The head on its way <span data-out="walk"></span></p><canvas data-ratio="1" data-c="walk" role="img" aria-label="A head following a thin vessel across a wide one"></canvas>
+          <ul class="key"><li><i style="background:#ffe066"></i>fine patch</li><li><i style="background:#e6e6e6"></i>wide patch</li><li><i style="background:#4ab4f2"></i>drawn so far</li></ul></div>
+        <div><p class="name">The fine patch, and the answer</p><canvas data-ratio="1" data-c="fine" role="img" aria-label="The patch under the head, with the likely directions around the small circle"></canvas>
+          <ul class="key"><li><i style="background:#257de0"></i>a vessel leaves here: longer is likelier</li><li><i style="background:#e8590c"></i>way taken</li></ul></div>
+      </div>
+      <div class="step" style="margin-top:14px">
+      <div class="small">
+        <div><p>flicker: red cells passing</p><canvas data-ratio="1" data-c="p1"></canvas></div>
+        <div><p>the wide patch</p><canvas data-ratio="1" data-c="p2"></canvas></div>
+        <div><p>drawn already, by any head</p><canvas data-ratio="1" data-c="p3"></canvas></div>
+      </div>
+      <dl class="read" style="margin:0"><dt>on a vessel</dt><dd data-out="on"></dd><dt>width</dt><dd data-out="d"></dd><dt>off the middle by</dt><dd data-out="off"></dd><dt>drawn already</dt><dd data-out="drawn"></dd><dt>way taken, and how sure</dt><dd data-out="way"></dd></dl>
+      </div>
+      <div class="bar"></div>
+      <figcaption>Every step of one line from the run above. The step network also gets the newest six frames, two cleaned versions of each, and the edge of the known area.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section id="check">
+  <h2>How drawn lines are checked</h2>
+  <div class="side">
+    <div>
+      <p>Early lines are drawn on a poor average. So wherever the number of averaged frames has doubled, the step network looks at the drawn lines again.</p>
+      <p><b>Check.</b> The line is moved onto the middle of the vessel as it looks now. If two checks in a row find no vessel, that stretch is taken back. This is rare: in runs on a 43 s recording of an eye, 0 to 5 stretches.</p>
+      <p><b>Rate.</b> Rules fitted on synthetic recordings give every line the probability that it is right.</p>
+      <p><b>Prune.</b> A short, doubtful line is left out. A long one stays even when it is not certain. Pieces of vessels from 80 µm on come back where their vessel would be left bare.</p>
+      <p>All of this is <b>local</b>. Nothing yet asks whether the whole network explains the picture.</p>
+    </div>
+    <figure>
+      <p class="name"><span data-out="phase" style="color:inherit;font-weight:600"></span><span data-out="tally"></span></p>
+      <canvas data-ratio="1.3636" data-c="check" role="img" aria-label="Check points appear along the lines, the lines are coloured by how sure they are, and doubtful ones are left out"></canvas>
+      <div class="bar"></div>
+      <ul class="key" data-k="0"><li><i class="dot" style="background:#4ab4f2"></i>in place</li><li><i class="dot" style="background:#ffe066"></i>moved, by more than 1 µm</li><li><i class="dot" style="background:#ff5c5c"></i>no vessel seen</li></ul>
+      <ul class="key" data-k="1" hidden><li>probability that the line is right:</li><li><i style="background:#a458c8"></i>under 50 %</li><li><i style="background:#e16462"></i>50 to 75 %</li><li><i style="background:#fca636"></i>75 to 97 %</li><li><i style="background:#f0f03c"></i>over 97 %</li></ul>
+      <ul class="key" data-k="2" hidden><li><i style="background:#4ab4f2"></i>stays</li><li><i style="background:#ff5c5c"></i>left out</li></ul>
+    </figure>
+  </div>
+</section>
+
+<section id="meet">
+  <h2>Three ways lines can meet</h2>
+  <p>The picture is flat but the tissue is not, so a place where two lines meet need not join them. The result is a graph whose edges point along the blood flow. Only real splits and joins are nodes.</p>
+  <figure>
+    <div class="three">
+      <div><canvas data-ratio="1.25" data-c="bifurcation" role="img" aria-label="Blood flows in through one vessel and out through two"></canvas><h3 style="margin-top:12px">Bifurcation: a node</h3><p>One vessel flows in, two flow out. The arterial side of the circulation.</p></div>
+      <div><canvas data-ratio="1.25" data-c="merge" role="img" aria-label="Blood flows in through two vessels and out through one"></canvas><h3 style="margin-top:12px">Merge: a node</h3><p>Two flow in, one flows out. The venous side.</p></div>
+      <div><canvas data-ratio="1.25" data-c="crossover" role="img" aria-label="Two vessels pass over one another, each keeping its own blood"></canvas><h3 style="margin-top:12px">Crossover: not a node</h3><p>Two vessels at different depths. Both edges run on, and the place is noted on each.</p></div>
+    </div>
+    <div class="bar"></div>
+    <figcaption>Three places from the run above; each is right by the known truth. The moving dots show the direction the tracker gave each vessel, not measured cells and not their speed. In the crossover, full and hollow dots are the blood of two vessels.</figcaption>
+  </figure>
+  <p style="margin-top:16px"><b>When it cannot tell, it says so.</b> If the flow in one arm is not known, the node is stored as <i>undecided</i>, with its probabilities. Where a line simply stops, it has an open end. Nothing is made up to complete the network. In this run: <span data-out="count"></span>.</p>
+</section>
+
+<section id="live">
+  <h2>Keeping up with the camera</h2>
+  <div class="side">
+    <div>
+      <p>Every frame is placed and averaged as it comes. The tracing runs beside that and is <b>behind at first</b>: a whole picture of vessels is waiting. Wide vessels come first.</p>
+      <p>After 26 to 27 s it has caught up. From then on the network is typically about a second behind the newest frame.</p>
+      <p>On a busy computer that takes longer: 38 s in one run of this package, with 8 % of the frames refused. It needs the graphics card to itself.</p>
+    </div>
+    <figure>
+      <div class="plot"><svg role="img" aria-label="Share of the vessel length drawn and delay behind the camera over time. The table below has the numbers."></svg><div class="tip" hidden></div></div>
+      <div class="bar"></div>
+      <p class="say"></p>
+      <figcaption>Times recorded in a live run on a 43 s recording of an eye (1920 × 632 px, 59 frames/s), on an RTX 3080 with nothing else running; shown four times faster. Made with the tracker this package was taken from; this package itself has not been timed on a quiet computer.</figcaption>
+      <details style="margin-top:8px"><summary class="soft" style="cursor:pointer;min-height:32px">The numbers as a table</summary><div class="scroll"><table id="times"><thead><tr><th>time</th><th>of the final length drawn</th><th>behind the camera</th></tr></thead><tbody></tbody></table></div></details>
+    </figure>
+  </div>
+</section>
+
+<section>
+  <h2>How well it does</h2>
+  <p>Test set <b>test_V4</b>: synthetic recordings of 20 s that were never used for training or tuning. These figures pool the six in which the eye stays on one field, with its drifts, jumps and blinks; one is out of focus for three quarters of the time.</p>
+  <div class="scroll" tabindex="0" role="region" aria-label="Accuracy"><table><thead><tr><th>measure</th><th class="wide">share</th><th>out of</th></tr></thead><tbody id="scores"></tbody></table></div>
+  <p class="note" style="margin-top:14px">Found: a traced line runs along the true vessel, within 3 px plus a quarter of its width. What is missed is mostly faint: of vessels 40 to 80 µm wide, 95 % is found where they take away at least 6 % of the light, and 32 % where they take less. For recordings of people no exact truth exists, so there is no such table; expect them to be harder.</p>
+</section>
+
+<section>
+  <h2>What it cannot do</h2>
+  <ul class="limits">
+    <li><h3>Keep wide vessels in one piece</h3><p>They are often drawn as several short lines. On a 43 s recording of an eye a vein 140 µm wide came out broken up.</p></li>
+    <li><h3>Tell meeting places reliably</h3><p>About half of its nodes are real, and it records about a third of the true crossovers. Use the confidence of each node and look at the places that matter.</p></li>
+    <li><h3>See everything thin or faint</h3><p>Thin vessels are missed more often than wide ones, and those under 10 µm are not aimed at.</p></li>
+    <li><h3>Judge the network as a whole</h3><p>After a line is drawn it is only checked locally. A step that refines the whole network to fit the picture has a place in the package, <code>refine(graph, image)</code>, but does not exist yet.</p></li>
+    <li><h3>Follow the eye to another field</h3><p>It keeps to the first field of view. Frames that show another one are left out.</p></li>
+    <li><h3>Measure blood speed</h3><p>It gives an estimate that is typically off by about 30 % on synthetic recordings and has not been checked on a person.</p></li>
+  </ul>
+</section>
+
+<section>
+  <h2>What it needs</h2>
+  <div class="scroll" tabindex="0" role="region" aria-label="Requirements"><table class="glance"><tbody>
+    <tr><th>Live</th><td>An NVIDIA graphics card of the RTX 3080’s class with 3 GB free, and 4 GB of main memory.</td></tr>
+    <tr><th>Recordings</th><td>Any computer with Python 3.10 or newer. On four processor threads the clip above takes about 2 minutes, with a graphics card about 20 seconds.</td></tr>
+    <tr><th>Weights</th><td>Two files, 15.6 MB together, trained on synthetic recordings only. They are not in the repository; see <code>limbustrack/docs/weights.md</code>.</td></tr>
+    <tr><th>Start</th><td><code>pip install .</code> &nbsp;then&nbsp; <code>limbustrack track example</code> &nbsp;or&nbsp; <code>limbustrack live FOLDER</code></td></tr>
+    <tr><th>Read on</th><td><code>limbustrack/README.md</code> for use, <code>docs/specification.md</code> for all figures and their test sets, <code>docs/graph-schema.md</code> for the file, and the notebook <code>notebooks/vessel_tracker.py</code> to try every step yourself.</td></tr>
+  </tbody></table></div>
+</section>
+</main>
+<script>
+"use strict";
+const D=/*DATA*/null;
+const C={blue:"#4ab4f2",fresh:"#ffe066",gone:"#ff5c5c",open:"#9ea6b2",bifurcation:"#ffa51f",merge:"#f078d8",undecided:"#ebeef2",crossover:"#6fe36f"};
+const still=matchMedia("(prefers-reduced-motion: reduce)"),$=(s,r=document)=>r.querySelector(s),clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
+const sheet=s=>{const i=new Image;i.src=s.src;return Object.assign({i},s)};
+const video=sheet(D.video),average=sheet(D.average),patches=sheet(D.step.sheet);
+const tile=(g,s,k,x,y,w,h,part=0,parts=1)=>{const pw=s.w/parts;g.drawImage(s.i,(k%s.columns)*s.w+part*pw+.25,Math.floor(k/s.columns)*s.h+.25,pw-.5,s.h-.5,x,y,w,h)};
+
+/* one film: a length in seconds, a drawing for every moment, and its controls */
+const films=[];
+class Film{
+  constructor(id,length,rest,draw){
+    this.box=$("#"+id);this.length=length;this.t=still.matches?rest:0;this.rest=rest;this.draw=draw;this.playing=!still.matches;this.seen=false;this.c={};
+    this.box.querySelectorAll("canvas").forEach(c=>this.c[c.dataset.c]=c);
+    const bar=$(".bar",this.box),title=$("h2",this.box).textContent;
+    this.button=document.createElement("button");this.button.type="button";
+    this.slide=Object.assign(document.createElement("input"),{type:"range",min:0,max:1000,value:0});this.slide.setAttribute("aria-label","Position in: "+title);
+    bar.append(this.button,this.slide);this.title=title;
+    this.button.onclick=()=>{this.playing=!this.playing;this.label();every()};
+    this.slide.oninput=()=>{this.playing=false;this.t=this.slide.value/1000*this.length*.9999;this.label();this.show();every()};
+    new IntersectionObserver(e=>{this.seen=e[e.length-1].isIntersecting;if(this.seen)this.show()},{rootMargin:"80px"}).observe(this.box);
+    this.label();films.push(this);
+  }
+  label(){this.button.textContent=this.playing?"Pause":"Play";this.button.setAttribute("aria-label",(this.playing?"Pause: ":"Play: ")+this.title)}
+  say(k,v){const e=this.box.querySelector(`[data-out="${k}"]`);if(e&&e.textContent!==v)e.textContent=v}
+  text(v){const e=$(".say",this.box);if(e.textContent!==v)e.textContent=v}
+  pen(k){const c=this.c[k],r=+c.dataset.ratio,d=Math.min(devicePixelRatio||1,2),w=c.clientWidth,W=Math.round(w*d),H=Math.round(w/r*d);if(!w)return null;if(c.width!==W||c.height!==H){c.width=W;c.height=H}const g=c.getContext("2d");g.setTransform(1,0,0,1,0,0);g.imageSmoothingEnabled=true;g.lineJoin=g.lineCap="round";g.globalAlpha=1;return{g,w:W,h:H,d}}
+  show(){this.slide.value=Math.round(this.t/this.length*1000);this.draw(this.t,this)}
+}
+function every(){const on=films.some(f=>f.playing);$("#all").textContent=on?"Pause all":"Play all"}
+$("#all").onclick=()=>{const on=films.some(f=>f.playing);films.forEach(f=>{f.playing=!on;f.label()});every()};
+
+const trace=(g,p,a=0,b=p.length/2-1)=>{g.moveTo(p[2*a],p[2*a+1]);for(let k=a+1;k<=b;k++)g.lineTo(p[2*k],p[2*k+1])};
+const upto=(t,at)=>{let k=0;while(k+1<at.length&&at[k+1][0]<=t)k++;return k};
+const px=n=>n.toLocaleString("en-US");
+
+/* lines as they were at a moment of the run */
+function lines(g,now,s,fade=1){
+  const old=new Path2D,young=new Path2D,heads=[];let length=0;
+  for(const t of D.tracks){
+    let last=-1,next=1e9;
+    for(let k=0;k<t.t.length;k++){
+      if(t.t[k]>now)continue;
+      if(t.t[k]>now-.16&&t.t[k]>last){last=t.t[k];next=k}
+      if(k&&t.t[k-1]<=now){const p=t.p,q=now-Math.max(t.t[k],t.t[k-1])<.3?young:old;q.moveTo(p[2*k-2],p[2*k-1]);q.lineTo(p[2*k],p[2*k+1]);length+=Math.hypot(p[2*k]-p[2*k-2],p[2*k+1]-p[2*k-1])}
+    }
+    if(next<1e9)heads.push([t.p[2*next],t.p[2*next+1]]);
+  }
+  g.globalAlpha=fade;g.lineWidth=1.7/Math.max(1,s/1.6);g.strokeStyle=C.blue;g.stroke(old);g.strokeStyle=C.fresh;g.stroke(young);
+  g.fillStyle="#fff";for(const[x,y]of heads){g.beginPath();g.arc(x,y,2.1,0,7);g.fill()}
+  g.globalAlpha=1;return length;
+}
+function mark(g,kind,x,y,r){
+  g.lineWidth=r*.28;g.strokeStyle="#0a0c10";g.fillStyle=C[kind];
+  if(kind==="crossover"){for(const[c,w]of[["#0a0c10",r*.75],[C.crossover,r*.42]]){g.strokeStyle=c;g.lineWidth=w;g.beginPath();g.moveTo(x-r,y-r);g.lineTo(x+r,y+r);g.moveTo(x+r,y-r);g.lineTo(x-r,y+r);g.stroke()}return}
+  g.beginPath();
+  if(kind==="merge")g.rect(x-r*.95,y-r*.95,r*1.9,r*1.9);else g.arc(x,y,r,0,7);
+  if(kind==="undecided"){g.strokeStyle="#0a0c10";g.lineWidth=r*.75;g.stroke();g.strokeStyle=C.undecided;g.lineWidth=r*.42;g.stroke()}else{g.fill();g.stroke()}
+}
+function arrow(g,e,r){
+  const p=e.p,n=p.length/2,m=Math.max(1,Math.floor(n/2)),a=Math.atan2(p[2*m+1]-p[2*m-1],p[2*m]-p[2*m-2]);
+  g.save();g.translate(p[2*m],p[2*m+1]);g.rotate(a);g.beginPath();g.moveTo(r*1.2,0);g.lineTo(-r*.7,r*.9);g.lineTo(-r*.7,-r*.9);g.closePath();g.fillStyle="#fff";g.fill();g.restore();
+}
+function network(g,alpha,arrows=true){
+  for(const e of D.edges){
+    g.beginPath();trace(g,e.p);g.strokeStyle=e.dir?C.blue:C.open;g.lineCap="butt";g.globalAlpha=.36*alpha;g.lineWidth=Math.max(e.w,2.5);g.stroke();
+    g.globalAlpha=alpha;g.lineWidth=1.1;g.lineCap="round";g.stroke();
+    if(arrows&&e.dir&&e.p.length>14)arrow(g,e,3.4);
+  }
+  g.globalAlpha=alpha;for(const x of D.crossovers)mark(g,"crossover",x.x,x.y,3);for(const n of D.nodes)mark(g,n.kind,n.x,n.y,4);g.globalAlpha=1;
+}
+
+/* 1: the video and the network growing */
+const SLOW=3,RUN=D.end*SLOW,LAST=(D.frames-1)/D.fps;
+const c=D.count,counted=`${c.edges} vessel pieces, ${c.bifurcations} bifurcations, ${c.merges} merges, ${c.undecided_nodes} undecided meeting places and ${c.crossovers} crossovers`;
+new Film("grow",RUN+8,RUN+6,(t,f)=>{
+  const now=Math.min(t/SLOW,D.end),cam=f.pen("cam"),net=f.pen("net");if(!cam||!net)return;
+  tile(cam.g,video,Math.min(D.video.n-1,Math.round(Math.min(now,LAST)*D.fps/D.every)),0,0,cam.w,cam.h);
+  const k=upto(now,D.averages);tile(net.g,average,k,0,0,net.w,net.h);
+  const s=net.w/D.w;net.g.scale(s,s);
+  const after=t-RUN;let mm=0;
+  if(after<0)mm=lines(net.g,now,s/net.d);
+  else{
+    const out=clamp((after-1.6)/.8,0,1),graph=clamp((after-2.6)/.8,0,1);
+    for(const q of D.tracks){if(q.gone&&out===1)continue;net.g.beginPath();trace(net.g,q.p);net.g.strokeStyle=q.gone?C.gone:C.blue;net.g.lineWidth=q.gone?2.6:1.5;net.g.globalAlpha=q.gone?1-out:1-graph;net.g.stroke()}
+    network(net.g,graph);
+  }
+  f.say("cam",now<LAST?`frame ${Math.round(now*D.fps)+1} of ${D.frames}`:"video ended");f.say("net",after<0?`${now.toFixed(1)} s`:"finished");
+  f.text(after<0?`${D.averages[k][1]} frames averaged, ${(mm*D.um/1000).toFixed(1)} mm of vessel drawn. `+(now<.45?"The average starts grainy; the widest vessels are followed first.":now<LAST?"The eye shakes on the left. On the right every frame is moved back before it is added.":"The video has ended. The heads finish the thin vessels and the checks.")
+    :after<2.6?`${D.tracks.filter(q=>q.gone).length} of ${D.tracks.length} lines, short and doubtful, are left out.`:`The finished network: ${counted}. Arrows show the blood flow; grey vessels have no known direction.`);
+});
+
+/* 2: one step after another */
+{const S=D.step.steps,xs=S.map(s=>s.x),ys=S.map(s=>s.y),cx=(Math.min(...xs)+Math.max(...xs))/2,cy=(Math.min(...ys)+Math.max(...ys))/2,half=Math.max(Math.max(...xs)-Math.min(...xs),Math.max(...ys)-Math.min(...ys))/2+42,RATE=7;
+new Film("step",S.length/RATE+1.5,S.length*.45/RATE,(t,f)=>{
+  const k=Math.min(S.length-1,Math.floor(t*RATE)),s=S[k],w=f.pen("walk"),p=f.pen("fine");if(!w||!p)return;
+  const g=w.g,z=w.w/(2*half);g.clearRect(0,0,w.w,w.h);g.setTransform(z,0,0,z,(half-cx)*z,(half-cy)*z);
+  tile(g,average,upto(s.t,D.averages),0,0,D.w,D.h);
+  g.lineWidth=2.6;g.strokeStyle=C.blue;g.beginPath();S.slice(0,k+1).forEach((q,i)=>i?g.lineTo(q.x,q.y):g.moveTo(q.x,q.y));g.stroke();
+  g.save();g.translate(s.x,s.y);g.rotate(s.h);for(const[r,col]of[[23.5*3,"#e6e6e6"],[23.5,C.fresh]]){g.strokeStyle=col;g.lineWidth=1.1;g.strokeRect(-r/s.z,-r/s.z,2*r/s.z,2*r/s.z)}g.restore();
+  g.fillStyle="#fff";g.beginPath();g.arc(s.x,s.y,2.6,0,7);g.fill();
+  const q=p.g,u=p.w/48,m=p.w/2,R=8*u;tile(q,patches,k,0,0,p.w,p.h,0,4);
+  q.lineWidth=1.5*p.d;q.strokeStyle="#257de0";q.beginPath();q.arc(m,m,R,0,7);q.stroke();
+  const long=m-R-8*p.d;q.lineCap="butt";
+  s.p.forEach((v,i)=>{if(v<3)return;const a=i/64*2*Math.PI,c=Math.cos(a),n=Math.sin(a);q.strokeStyle="#257de0";q.globalAlpha=.85;q.lineWidth=R*.1;q.beginPath();q.moveTo(m+c*R,m+n*R);q.lineTo(m+c*(R+long*v/100),m+n*(R+long*v/100));q.stroke()});q.globalAlpha=1;
+  if(s.way){const c=Math.cos(s.way[0]),n=Math.sin(s.way[0]);q.strokeStyle="#e8590c";q.lineWidth=3.5*p.d;q.beginPath();q.moveTo(m,m);q.lineTo(m+c*(R+long*s.way[1]/100),m+n*(R+long*s.way[1]/100));q.stroke()}
+  q.fillStyle="#e8590c";q.beginPath();q.arc(m,m,4*p.d,0,7);q.fill();
+  [1,2,3].forEach(i=>{const a=f.pen("p"+i);if(!a)return;tile(a.g,patches,k,0,0,a.w,a.h,i,4);a.g.fillStyle="#e8590c";a.g.beginPath();a.g.arc(a.w/2,a.h/2,3*a.d,0,7);a.g.fill()});
+  f.say("walk",`step ${k+1} of ${S.length}`);f.say("on",s.on+" %");f.say("d",s.d+" µm");f.say("off",s.off.toFixed(1)+" µm");f.say("drawn",s.drawn+" %");
+  f.say("way",s.way?`${s.way[0]<-.005?"left":"right"} ${Math.abs(s.way[0]*180/Math.PI).toFixed(0)}°, ${s.way[1]} %`:"none");
+});}
+
+/* 3: checks, rating, pruning */
+{const first=D.checks.length?D.checks[0][0]:0,A=8,B=12.5,E=17,grade=v=>v<.5?"#a458c8":v<.75?"#e16462":v<.97?"#fca636":"#f0f03c";
+const away=D.tracks.filter(q=>q.gone),all=D.tracks.reduce((a,q)=>a+q.um,0);
+new Film("check",E,A-1,(t,f)=>{
+  const p=f.pen("check");if(!p)return;const g=p.g,s=p.w/D.w,phase=t<A?0:t<B?1:2,now=first-.1+(D.end-first+.1)*clamp(t/(A-1.5),0,1);
+  tile(g,average,phase?D.averages.length-1:upto(now,D.averages),0,0,p.w,p.h);g.scale(s,s);
+  f.box.querySelectorAll("[data-k]").forEach(e=>e.hidden=+e.dataset.k!==phase);
+  if(!phase){
+    lines(g,now,s/p.d,.45);let n=0,moved=0,bad=0;
+    for(const[ct,x,y,k]of D.checks){if(ct>now)continue;n++;moved+=k===1;bad+=k===2;const age=now-ct;g.fillStyle=[C.blue,C.fresh,C.gone][k];g.beginPath();g.arc(x,y,age<.25?3.4-4*age:2.1,0,7);g.fill()}
+    f.say("phase","Check");f.say("tally",`${px(n)} points asked again, ${n?Math.round(100*moved/n):0} % moved, ${bad} without a vessel`);
+  }else{
+    const out=phase===2?clamp((t-B-1.6)/1,0,1):0;
+    for(const q of D.tracks){g.beginPath();trace(g,q.p);g.globalAlpha=phase===2&&q.gone?1-out:1;g.strokeStyle=phase===1?grade(q.sure):q.gone?C.gone:C.blue;g.lineWidth=phase===2&&q.gone?3:2;g.stroke()}g.globalAlpha=1;
+    f.say("phase",phase===1?"Rate":"Prune");f.say("tally",phase===1?`${D.tracks.length} lines, ${D.tracks.filter(q=>q.sure>=.97).length} of them over 97 %`:`${away.length} of ${D.tracks.length} lines left out, ${(100*away.reduce((a,q)=>a+q.um,0)/all).toFixed(0)} % of the length`);
+  }
+});}
+
+/* 4: the three meeting places */
+{const edge=Object.fromEntries(D.edges.map(e=>[e.id,e])),R=44;
+for(const e of D.edges){e.s=[0];for(let k=1;k<e.p.length/2;k++)e.s.push(e.s[k-1]+Math.hypot(e.p[2*k]-e.p[2*k-2],e.p[2*k+1]-e.p[2*k-1]))}
+const on=(e,s)=>{let k=1;while(k<e.s.length-1&&e.s[k]<s)k++;const a=(s-e.s[k-1])/Math.max(e.s[k]-e.s[k-1],1e-6);return[e.p[2*k-2]+a*(e.p[2*k]-e.p[2*k-2]),e.p[2*k-1]+a*(e.p[2*k+1]-e.p[2*k-1])]};
+new Film("meet",12,3,(t,f)=>{
+  for(const kind of["bifurcation","merge","crossover"]){
+    const p=f.pen(kind);if(!p)return;const g=p.g,at=(kind==="crossover"?D.crossovers:D.nodes).find(n=>n.id===D.places[kind]),mine=kind==="crossover"?at.e:at.arms.map(a=>a[0]),z=p.w/(2*R);
+    g.fillStyle="#0c1016";g.fillRect(0,0,p.w,p.h);g.setTransform(z,0,0,z,p.w/2-at.x*z,p.h/2-at.y*z);tile(g,average,D.averages.length-1,0,0,D.w,D.h);
+    for(const id of mine){const e=edge[id];g.beginPath();trace(g,e.p);g.strokeStyle=e.dir?C.blue:C.open;g.lineCap="butt";g.globalAlpha=.4;g.lineWidth=Math.max(e.w,3);g.stroke();g.globalAlpha=.9;g.lineWidth=.5;g.stroke();g.globalAlpha=1;g.lineCap="round"}
+    const gap=8,go=t*gap;                                             // 12 s are 12 gaps, so that the loop closes
+    mine.forEach((id,i)=>{const e=edge[id];if(!e.dir)return;const L=e.s[e.s.length-1],meet=kind==="crossover"?0:(e.a===at.id?0:L);
+      for(let s=((go-meet)%gap+gap)%gap+0;s<L;s+=gap){const[x,y]=on(e,s);g.beginPath();g.arc(x,y,1.5,0,7);if(i&&kind==="crossover"){g.strokeStyle="#fff";g.lineWidth=.7;g.stroke()}else{g.fillStyle="#fff";g.fill()}}});
+    mark(g,kind,at.x,at.y,kind==="crossover"?3:3.2);
+  }
+});
+$('#meet [data-out="count"]').textContent=counted;}
+
+/* 5: the live run */
+{const rows=D.timing.rows,END=D.timing.seconds,T1=rows[rows.length-1][0],svg=$("#live svg"),tip=$("#live .tip"),NS="http://www.w3.org/2000/svg";let W=0,X,geo;
+const el=(n,a,t)=>{const e=document.createElementNS(NS,n);for(const k in a)e.setAttribute(k,a[k]);if(t!=null)e.textContent=t;svg.append(e);return e};
+const full=rows.find((r,i)=>r[1]!=null&&r[0]>25&&rows.slice(i,i+3).every(q=>q[1]!=null&&q[1]<4))[0];
+const Y1=v=>150-120*v,Y2=v=>330-110*v/20;
+function build(){
+  W=svg.clientWidth||600;svg.replaceChildren();svg.setAttribute("viewBox",`0 0 ${W} 372`);svg.style.height="372px";X=s=>38+(W-50)*s/48;
+  el("text",{x:0,y:14,class:"t"},"Share of the final vessel length drawn");el("text",{x:0,y:198,class:"t"},"Seconds behind the newest frame");
+  for(const v of[0,.5,1]){el("line",{x1:38,x2:W-12,y1:Y1(v),y2:Y1(v),stroke:"var(--faint)"});el("text",{x:32,y:Y1(v)+4,"text-anchor":"end"},Math.round(v*100)+" %")}
+  for(const v of[0,10,20]){el("line",{x1:38,x2:W-12,y1:Y2(v),y2:Y2(v),stroke:"var(--faint)"});el("text",{x:32,y:Y2(v)+4,"text-anchor":"end"},v+" s")}
+  for(let s=0;s<=40;s+=10)el("text",{x:X(s),y:352,"text-anchor":"middle"},s+" s");
+  el("text",{x:X(24),y:370,"text-anchor":"middle"},"time since the first frame");
+  el("line",{x1:X(END),x2:X(END),y1:24,y2:330,stroke:"var(--soft)","stroke-dasharray":"3 4"});el("text",{x:X(END)-5,y:218,"text-anchor":"end"},"video ends");
+  const path=(f,k)=>rows.filter(r=>r[k]!=null).map((r,i)=>(i?"L":"M")+X(r[0]).toFixed(1)+" "+f(r[k]).toFixed(1)).join("");
+  const wait=rows.find(r=>r[1]!=null)[0];
+  el("rect",{x:X(0),y:Y2(20),width:X(wait)-X(0),height:110,fill:"var(--faint)",opacity:.6});el("text",{x:(X(0)+X(wait))/2,y:Y2(11),"text-anchor":"middle"},W>480?"first pass over the picture":"first pass");
+  geo=[[path((v)=>Y1(v),2),"a"],[path((v)=>Y2(v),1),"b"]].map(([d])=>{el("path",{d,fill:"none",stroke:"var(--blue)","stroke-width":2,opacity:.22});return el("path",{d,fill:"none",stroke:"var(--blue)","stroke-width":2.4,"stroke-linejoin":"round"})});
+  geo.forEach((p,i)=>{const id="cut"+i,c=document.createElementNS(NS,"clipPath"),r=document.createElementNS(NS,"rect");c.id=id;for(const[k,v]of[["x",0],["y",0],["height",372],["width",0]])r.setAttribute(k,v);c.append(r);svg.append(c);p.setAttribute("clip-path",`url(#${id})`);p.cut=r});
+  geo.head=el("line",{y1:24,y2:330,stroke:"var(--ink)","stroke-width":1});geo.dots=[0,1].map(()=>el("circle",{r:4.5,fill:"var(--blue)",stroke:"var(--sheet)","stroke-width":2}));
+}
+const row=s=>rows.reduce((a,r)=>Math.abs(r[0]-s)<Math.abs(a[0]-s)?r:a);
+const film=new Film("live",15,14.9,(t,f)=>{
+  if(!svg.clientWidth)return;if(svg.clientWidth!==W)build();
+  const s=Math.min(t*4,T1),r=rows[upto(s,rows)],x=X(s);geo.forEach(p=>p.cut.setAttribute("width",x));geo.head.setAttribute("x1",x);geo.head.setAttribute("x2",x);
+  [[Y1(r[2]),1],[r[1]==null?0:Y2(r[1]),r[1]!=null]].forEach(([y,ok],i)=>{geo.dots[i].setAttribute("cx",X(r[0]));geo.dots[i].setAttribute("cy",y);geo.dots[i].style.display=ok?"":"none"});
+  f.text(`${s.toFixed(0)} s: ${Math.round(r[2]*100)} % of the final length drawn. `+(s>=T1?"The finished network came 4.1 s after the last frame.":r[1]==null?"The first pass over the picture is under way.":s<full?`The network rests on a picture ${r[1].toFixed(0)} s old.`:s<=END?`The network rests on a picture ${r[1].toFixed(1)} s old.`:"The video has ended."));
+});
+const plot=$("#live .plot");
+plot.addEventListener("pointermove",e=>{if(!X)return;const b=svg.getBoundingClientRect(),s=(e.clientX-b.left-38)/(W-50)*48;if(s<0||s>48){tip.hidden=true;return}const r=row(s);tip.innerHTML=`<b>${r[0].toFixed(1)} s</b><br>${Math.round(r[2]*100)} % drawn<br>${r[1]==null?"first pass under way":r[1].toFixed(1)+" s behind"}`;tip.hidden=false;const pw=plot.clientWidth;tip.style.left=clamp(X(r[0])+22,4,pw-tip.offsetWidth-4)+"px";tip.style.top="34px"});
+plot.addEventListener("pointerleave",()=>tip.hidden=true);
+$("#times tbody").innerHTML=[5,10,15,20,25,30,35,40].map(s=>{const r=row(s);return`<tr><td>${s} s</td><td>${Math.round(r[2]*100)} %</td><td>${r[1]==null?"first pass under way":r[1].toFixed(1)+" s"}</td></tr>`}).join("");}
+
+/* 6: the accuracy table: the same figures as docs/specification.md */
+$("#scores").innerHTML=[["Vessels found, by width"],["10 to 20 µm",83,"177 mm"],["20 to 40 µm",90,"265 mm"],["40 to 80 µm",85,"195 mm"],["over 80 µm",96,"84 mm"],
+ ["What is drawn"],["traced lines that are real",97,"617 mm"],["flow direction given",89,"601 mm"],["flow direction right, where given",97,"532 mm"],
+ ["Places where vessels meet"],["true bifurcations and merges found",45,"424"],["traced nodes that are real",49,"388"],["place and type both right, where a type is given",62,"161"],["true crossovers found",34,"1,820"],["traced crossovers that are real",95,"654"],
+ ["Vessels drawn in one line: length covered by the longest single line"],["10 to 20 µm",49,"168 mm"],["20 to 40 µm",51,"253 mm"],["40 to 80 µm",49,"192 mm"],["over 80 µm",34,"83 mm"]]
+ .map(r=>r.length<2?`<tr class="group"><th colspan="3" scope="colgroup">${r[0]}</th></tr>`:`<tr><th scope="row">${r[0]}</th><td><div class="share"><b>${r[1]} %</b><i style="width:${r[1]}%"></i></div></td><td class="n soft">${r[2]}</td></tr>`).join("");
+
+let was=0;
+function tick(now){const dt=Math.min((now-was)/1000,.1);was=now;for(const f of films)if(f.playing&&f.seen){f.t=(f.t+dt)%f.length;f.show()}requestAnimationFrame(tick)}
+requestAnimationFrame(tick);
+Promise.all([video,average,patches].map(s=>s.i.decode())).then(()=>films.forEach(f=>f.show()));
+addEventListener("resize",()=>films.forEach(f=>f.show()));
+still.addEventListener("change",()=>{if(still.matches){films.forEach(f=>{f.playing=false;f.t=f.rest;f.label();f.show()});every()}});
+every();
+window.films=films;
+</script>
+</body>
+</html>

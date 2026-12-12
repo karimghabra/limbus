@@ -416,7 +416,7 @@ def _(UM, canvas, dot, GREY, hexed, key, mo, np, plt, replay):
     explains the picture.
     """), mo.image(_img), mo.md(key(("vessel", "in place"), ("fresh", "moved"), ("gone", "no vessel seen here"))), _fig,
                mo.md(f"{len(_P)} points were checked; {100 * np.mean(_off[~_bad] > 0.3 * UM) if (~_bad).any() else 0:.0f} % of them were moved, {_bad.sum()} saw no vessel, and {sum(len(p) for _, p in replay.taken_back)} "
-                     "points in this run were taken back." + (" This clip stays in focus, so there is little to correct; in a recording whose focus comes and goes there is more." if not replay.taken_back else ""))])
+                     "points in this run were taken back." + (" That is usual: in runs on a 43 s recording of an eye, 0 to 5 stretches were taken back. Mostly a check confirms a line or nudges it." if not replay.taken_back else ""))])
     return
 
 
@@ -437,7 +437,7 @@ def _(mo):
     so a short doubtful line goes, and a long one stays even when it is not certain. One exception: wide vessels are often traced in several short pieces
     that each look doubtful. Where removing them would leave a vessel of 80 µm or more without any line, the longest piece comes back.
 
-    Pruning is a separate stage that can be switched off or replaced (`limbustrack.register_pruner`).
+    Pruning is a separate stage that can be switched off (`Settings().change(prune=dict(on=False))`).
     """), mo.hstack([price_line, price_join, spare_wide], justify="start", gap=2)])
     return price_join, price_line, spare_wide
 

@@ -33,7 +33,7 @@ packages = ["limbustrack", "limbustrack.tools", "limbusmap"]
 
 [tool.setuptools.package-data]
 limbusmap = ["*.json"]                   # fitted constants its modules read
-limbustrack = ["data/*.npz", "docs/*.md", "README.md"]
+limbustrack = ["data/*.npz", "docs/*.md", "docs/*.html", "tools/spec_sheet*", "README.md"]
 
 [tool.setuptools.dynamic]
 version = { attr = "limbustrack._version.__version__" }
