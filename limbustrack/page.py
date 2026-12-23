@@ -164,22 +164,29 @@ def _due(recording):
     import queue
     ahead, stop, start = queue.Queue(maxsize=32), threading.Event(), None
 
+    def put(item):
+        while not stop.is_set():
+            try:
+                return ahead.put(item, timeout=0.2)
+            except queue.Full:
+                pass
+
     def read():
-        for frame in recording:
-            while not stop.is_set():
-                try:
-                    ahead.put(np.asarray(frame), timeout=0.2)
-                    break
-                except queue.Full:
-                    pass
-            if stop.is_set():
-                return
-        ahead.put(None)
+        try:
+            for frame in recording:
+                if stop.is_set():
+                    return
+                put(np.asarray(frame))
+            put(None)
+        except Exception as e:
+            put(e)
 
     threading.Thread(target=read, daemon=True).start()
     try:
         k = 0
         while (frame := ahead.get()) is not None:
+            if isinstance(frame, Exception):
+                raise frame
             start = time.time() + 0.05 if start is None else start
             due = start + k / recording.fps
             time.sleep(max(due - time.time(), 0))

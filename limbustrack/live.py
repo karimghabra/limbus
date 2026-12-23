@@ -181,7 +181,8 @@ class LiveTracker:
     memory_shares: the share of the graphics card's memory the camera and the tracker process may use. threads: processor
     threads each of the two may use. average_every: seconds between pictures of the average for `listen`; None: none.
     check_weights=False: weights other than the published ones are taken, too.
-    listen(item): called with everything the two processes report, in a thread of its own."""
+    listen(item): called with everything the two processes report, in a thread of its own. When it raises,
+    the tracker stops with that error."""
 
     def __init__(self, height, width, fps=FPS, um_per_px=None, settings=None, device="auto", models=None, memory_shares=(None, None), threads=2,
                  average_every=None, listen=None, name="live", check_weights=True):
@@ -242,6 +243,18 @@ class LiveTracker:
         return len(self.devices) == 2 and not self.error and not self._closed
 
     def _receive(self):
+        try:
+            self._take_reports()
+        except Exception as e:
+            with self._changed:
+                if self._closed:
+                    return
+                traceback.print_exc()
+                if self._finished is None:
+                    self.error = self.error or f"listener: {type(e).__name__}: {e}"
+                    self._changed.notify_all()
+
+    def _take_reports(self):
         while not self._closed:
             try:
                 item = self._out.get(timeout=0.5)
@@ -251,8 +264,6 @@ class LiveTracker:
                     item = ("failed", f"the {dead[0].name} process ended (exit code {dead[0].exitcode})")
                 else:
                     continue
-            except (EOFError, OSError):
-                return
             with self._changed:
                 kind = item[0]
                 if kind == "ready":
@@ -352,7 +363,7 @@ class LiveTracker:
         `image` then holds the averaged picture and `report` how well it kept up"""
         if self._finished is None:
             with self._lock:
-                if not self._arrived:
+                if not self._arrived and not self.error:
                     self.close()
                     raise ValueError("no frame was fed")
                 if not self._ended:

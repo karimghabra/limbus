@@ -120,6 +120,26 @@ def test_a_process_that_dies_is_reported_and_not_waited_for(untrained):
         assert t.error and t.feed(frame) is False
 
 
+@pytest.mark.parametrize("report", ["ready", "placed"])
+def test_a_listener_that_fails_is_reported_and_not_waited_for(untrained, report):
+    frame = phantom.video(phantom.known_network(), 1)[0][0]
+
+    def listen(item):
+        if item[0] == report:
+            raise KeyError("the listener's own mistake")
+
+    tracker = live(untrained, listen=listen)
+    try:
+        with pytest.raises(RuntimeError, match="the listener's own mistake"):
+            tracker.start()
+            tracker.feed(frame)
+            tracker.finish(timeout=60)
+        assert tracker.feed(frame) is False
+    finally:
+        tracker.close()
+    assert not any(p.is_alive() for p in tracker._processes)
+
+
 def test_nothing_fed_nothing_found(untrained):
     with live(untrained) as t:
         with pytest.raises(ValueError, match="no frame"):

@@ -7,12 +7,14 @@ import os
 import pathlib
 import re
 import socket
+import threading
 import urllib.parse
 import urllib.request
 
 import cv2
 import numpy as np
 import pytest
+import tifffile
 
 from limbustrack import page as live_page
 from limbustrack.page import _Viewer, run_live
@@ -176,6 +178,36 @@ class _Camera:
 
     def __iter__(self):
         return iter(np.full((3, 64, 96), 1000, np.uint16))
+
+
+@pytest.mark.parametrize("last", ["cut short", "another size"])
+def test_a_frame_that_cannot_be_read_ends_the_run_with_its_error(monkeypatch, tmp_path, last):
+    for k in range(3):
+        tifffile.imwrite(tmp_path / f"frame_{k:06d}.tif", np.full((64, 96 if k < 2 or last == "cut short" else 80), 1000, np.uint16))
+    if last == "cut short":
+        file = tmp_path / "frame_000002.tif"
+        file.write_bytes(file.read_bytes()[:-4000])
+    fed, closed, ended = [], [], []
+
+    class Tracker(_Tracker):
+        def feed(self, frame, due):
+            fed.append(frame.shape)
+            return True
+
+        def close(self):
+            closed.append(True)
+
+    def run():
+        try:
+            ended.append(run_live(tmp_path, port=0))
+        except Exception as e:
+            ended.append(e)
+
+    monkeypatch.setattr(live_page, "LiveTracker", Tracker)
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(20)
+    assert ended and isinstance(ended[0], Exception) and closed and fed == [(64, 96)] * 2
 
 
 class _Refresh(html.parser.HTMLParser):
