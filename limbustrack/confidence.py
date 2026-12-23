@@ -6,7 +6,6 @@ that the stretch is right: on a vessel, along it, and not a second trace of one.
 """
 import numpy as np
 
-from .settings import NET_UM_PER_PX
 from .trees import load_rules
 
 STRETCH = 20.0

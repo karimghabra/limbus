@@ -76,8 +76,8 @@ graph, image = annotator.annotate(folder)   # a recording that is on the disk
 
 It uses no window toolkit. Start it from a process that is not daemonic, because it starts two of its own, and behind
 `if __name__ == "__main__":` as Python's `multiprocessing` asks for. `start(..., wait=False)` returns before the networks
-are loaded (some seconds); until `run.ready`, frames are refused and counted. If a process fails, `feed` goes on returning
-`False`, `run.error` says why, and `network()` and `finish()` raise.
+are loaded (some seconds); until `run.ready`, frames are refused and counted. If a process fails, or a function given as
+`listen` raises, `feed` goes on returning `False`, `run.error` says why, and `network()` and `finish()` raise.
 
 ## The parts
 

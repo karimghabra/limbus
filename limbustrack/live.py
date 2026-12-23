@@ -22,7 +22,6 @@ import traceback
 
 import numpy as np
 
-from . import __version__
 from .settings import FPS, Settings
 from .update import to_frame
 
