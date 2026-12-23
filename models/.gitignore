@@ -1,0 +1,2 @@
+# weights are not kept in git (limbustrack/docs/weights.md says where they come from)
+*.pt

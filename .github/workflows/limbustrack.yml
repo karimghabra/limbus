@@ -1,0 +1,29 @@
+# The live vessel tracker: install it as a user would and run its tests. No weights and no recordings are needed.
+name: limbustrack
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths: ["limbustrack/**", "limbusmap/**", "notebooks/vessel_tracker.py", "pyproject.toml", ".github/workflows/limbustrack.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install ".[test,notebook]"
+      - name: The installed package works away from the checkout
+        run: cd "$RUNNER_TEMP" && python -c "import limbustrack as lt; r = lt.open_recording('example'); print(r, r.truth.count())" && limbustrack --version
+      - run: pytest limbustrack/tests
+      - run: marimo check notebooks/vessel_tracker.py
+      - name: The notebook says what is missing instead of failing
+        run: LIMBUS_MODELS=/nowhere python notebooks/vessel_tracker.py

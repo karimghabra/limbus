@@ -21,6 +21,7 @@ _work/
 # Installer builds (installer/build_bundle.py, installer/limbus.iss)
 build/
 dist/
+*.egg-info/
 
 # Python environments
 .venv/
