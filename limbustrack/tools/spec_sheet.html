@@ -101,9 +101,9 @@ tr.group th{font-weight:600;padding-top:20px;border-top:0}
   <div class="scroll" tabindex="0" role="region" aria-label="At a glance"><table class="glance"><tbody>
     <tr><th>Goes in</th><td>Grey video: a folder of TIFF frames, or frames one by one from any camera. Made for 1920 × 632 px, 59 frames a second, 3.26 µm a pixel.</td></tr>
     <tr><th>Comes out</th><td>A graph in one JSON file: vessels with centreline, width, flow direction and confidence, and the places where they split, join or cross. Also the averaged picture.</td></tr>
-    <tr><th>Finds</th><td>Of vessels 20 µm and wider, 89 % of the length; 97 % of what it draws is a real vessel. <span class="soft">Six synthetic recordings it never learned from (test_V4).</span></td></tr>
+    <tr><th>Finds</th><td>Of vessels 20 µm and wider, 90 % of the length; 96 % of what it draws is a real vessel. <span class="soft">Six synthetic recordings it never learned from (test_V4).</span></td></tr>
     <tr><th>Speed</th><td>Three to four updates a second. About a second behind the camera once it has caught up, which takes about half a minute. <span class="soft">RTX 3080, one 43 s recording of an eye.</span></td></tr>
-    <tr><th>Weak at</th><td>Places where vessels meet: fewer than half of the true ones are found, and the type is right for 62 % of those it gives a type. <span class="soft">Same six recordings.</span></td></tr>
+    <tr><th>Weak at</th><td>Places where vessels meet: fewer than half of the true ones are found, and the type is right for 60 % of those it gives a type. <span class="soft">Same six recordings.</span></td></tr>
   </tbody></table></div>
 </section>
 
@@ -195,7 +195,7 @@ tr.group th{font-weight:600;padding-top:20px;border-top:0}
   <h2>How well it does</h2>
   <p>Test set <b>test_V4</b>: synthetic recordings of 20 s that were never used for training or tuning. These figures pool the six in which the eye stays on one field, with its drifts, jumps and blinks; one is out of focus for three quarters of the time.</p>
   <div class="scroll" tabindex="0" role="region" aria-label="Accuracy"><table><thead><tr><th>measure</th><th class="wide">share</th><th>out of</th></tr></thead><tbody id="scores"></tbody></table></div>
-  <p class="note" style="margin-top:14px">Found: a traced line runs along the true vessel, within 3 px plus a quarter of its width. What is missed is mostly faint: of vessels 40 to 80 µm wide, 95 % is found where they take away at least 6 % of the light, and 32 % where they take less. For recordings of people no exact truth exists, so there is no such table; expect them to be harder.</p>
+  <p class="note" style="margin-top:14px">Found: a traced line runs along the true vessel, within 3 px plus a quarter of its width. What is missed is mostly faint: of vessels 40 to 80 µm wide, 95 % is found where they take away at least 6 % of the light, and 34 % where they take less. For recordings of people no exact truth exists, so there is no such table; expect them to be harder.</p>
 </section>
 
 <section>
@@ -402,10 +402,10 @@ plot.addEventListener("pointerleave",()=>tip.hidden=true);
 $("#times tbody").innerHTML=[5,10,15,20,25,30,35,40].map(s=>{const r=row(s);return`<tr><td>${s} s</td><td>${Math.round(r[2]*100)} %</td><td>${r[1]==null?"first pass under way":r[1].toFixed(1)+" s"}</td></tr>`}).join("");}
 
 /* 6: the accuracy table: the same figures as docs/specification.md */
-$("#scores").innerHTML=[["Vessels found, by width"],["10 to 20 µm",83,"177 mm"],["20 to 40 µm",90,"265 mm"],["40 to 80 µm",85,"195 mm"],["over 80 µm",96,"84 mm"],
- ["What is drawn"],["traced lines that are real",97,"617 mm"],["flow direction given",89,"601 mm"],["flow direction right, where given",97,"532 mm"],
- ["Places where vessels meet"],["true bifurcations and merges found",45,"424"],["traced nodes that are real",49,"388"],["place and type both right, where a type is given",62,"161"],["true crossovers found",34,"1,820"],["traced crossovers that are real",95,"654"],
- ["Vessels drawn in one line: length covered by the longest single line"],["10 to 20 µm",49,"168 mm"],["20 to 40 µm",51,"253 mm"],["40 to 80 µm",49,"192 mm"],["over 80 µm",34,"83 mm"]]
+$("#scores").innerHTML=[["Vessels found, by width"],["10 to 20 µm",86,"177 mm"],["20 to 40 µm",91,"265 mm"],["40 to 80 µm",85,"195 mm"],["over 80 µm",96,"84 mm"],
+ ["What is drawn"],["traced lines that are real",96,"636 mm"],["flow direction given",88,"611 mm"],["flow direction right, where given",97,"536 mm"],
+ ["Places where vessels meet"],["true bifurcations and merges found",44,"424"],["traced nodes that are real",47,"399"],["place and type both right, where a type is given",60,"157"],["true crossovers found",36,"1,820"],["traced crossovers that are real",93,"709"],
+ ["Vessels drawn in one line: length covered by the longest single line"],["10 to 20 µm",51,"168 mm"],["20 to 40 µm",53,"253 mm"],["40 to 80 µm",50,"192 mm"],["over 80 µm",31,"83 mm"]]
  .map(r=>r.length<2?`<tr class="group"><th colspan="3" scope="colgroup">${r[0]}</th></tr>`:`<tr><th scope="row">${r[0]}</th><td><div class="share"><b>${r[1]} %</b><i style="width:${r[1]}%"></i></div></td><td class="n soft">${r[2]}</td></tr>`).join("");
 
 let was=0;

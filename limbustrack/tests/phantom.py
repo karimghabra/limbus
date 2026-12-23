@@ -51,8 +51,8 @@ def known_network():
     return VesselGraph(edges, nodes, crossovers, open_ends, NET_UM_PER_PX, 59.0, dict(width=W, height=H), (0, 0), dict(source="phantom"))
 
 
-def video(truth, count=60, seed=0, moves=2.0):
-    """(frames, (count, 2) shift of each)"""
+def video(truth, count=60, seed=0, moves=2.0, shift=None):
+    """(frames, (count, 2) shift of each): the eye wanders at random, or by the (count, 2) `shift` given in pixels"""
     from scipy import ndimage
     rng = np.random.default_rng(seed)
     y, x = np.mgrid[0:H + 40, 0:W + 40] - 20.0
@@ -63,8 +63,9 @@ def video(truth, count=60, seed=0, moves=2.0):
             s = (slice(max(i - 8, 0), i + 9), slice(max(j - 8, 0), j + 9))
             od[s] = np.maximum(od[s], 0.35 * np.sqrt(np.clip(1 - ((x[s] - px) ** 2 + (y[s] - py) ** 2) / r ** 2, 0, 1)))
     od = ndimage.gaussian_filter(od, 1.0) + 0.02 * ndimage.gaussian_filter(rng.normal(size=od.shape), 3.0) * 6
-    shift = np.cumsum(rng.normal(0, 0.4, (count, 2)), axis=0)
-    shift = np.clip(shift - shift[0], -moves * 4, moves * 4)
+    if shift is None:
+        shift = np.cumsum(rng.normal(0, 0.4, (count, 2)), axis=0)
+        shift = np.clip(shift - shift[0], -moves * 4, moves * 4)
     frames = []
     for dx, dy in shift:
         moved = ndimage.shift(od, (dy, dx), order=1, mode="nearest")[20:20 + H, 20:20 + W]

@@ -3,6 +3,7 @@ import copy
 
 import numpy as np
 import pytest
+from scipy import ndimage
 
 import limbustrack as lt
 from limbustrack.network import exits
@@ -40,6 +41,30 @@ def test_every_frame_is_placed_where_the_eye_was(video):
     assert np.abs(placed + shift[:30]).max() < 0.6                  # a frame that moved right is put back to the left
     s.push(np.random.default_rng(1).integers(900, 1100, (phantom.H, phantom.W)))
     assert s.log[-1]["why"] == "no match" and s.memory.kept < 31     # a blink is left out
+
+
+def test_a_part_first_shown_by_a_fast_frame_does_not_look_as_if_it_moved(truth):
+    # The eye holds still, jumps 6 px in one frame (enough to be kept for the average, too fast for the flow) and holds
+    # still again. Nothing in the picture moves, so the strip that the jump brought into view must flicker no more than
+    # the rest of it.
+    s = Stabiliser(phantom.H, phantom.W, phantom.SETTINGS.stabiliser)
+    assert s.s.move_flow < 6 < s.s.move_max
+    frames, _ = phantom.video(truth, shift=np.array([(0.0, 0.0)] * 20 + [(6.0, 0.0)] * 30))
+    for f in frames[:20]:
+        s.push(f)
+    before = s.memory.count.numpy() > 0
+    s.push(frames[20])
+    assert s.log[-1]["kept"] and not s.log[-1]["for_flow"]
+    strip = (s.memory.count.numpy() > 0) & ~before
+    for f in frames[21:]:
+        s.push(f)
+    motion, seen = s.memory.maps()[1].numpy(), s.memory.maps()[2].numpy()
+    strip &= seen
+    assert strip.sum() > 300
+    far = seen & ~ndimage.binary_dilation(strip, iterations=60)       # well away from the strip and its high-pass blur
+    assert far.sum() > 10000
+    assert np.median(np.abs(motion[strip])) < 2 * np.median(np.abs(motion[far]))
+    assert np.percentile(np.abs(motion[seen]), 99) < 6                 # in robust standard deviations, over the whole view
 
 
 def test_the_network_is_found_with_its_meeting_places(run, truth):

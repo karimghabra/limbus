@@ -27,26 +27,26 @@ Measured with this package, recordings read from the disk (`limbustrack track`).
 
 | | six recordings, one field | lowest to highest of the six | two with large shifts |
 |---|---|---|---|
-| found, 10 to 20 µm wide | **83 %** | 74 to 90 % | 89 % |
-| found, 20 to 40 µm | **90 %** | | 92 % |
+| found, 10 to 20 µm wide | **86 %** | 76 to 92 % | 92 % |
+| found, 20 to 40 µm | **91 %** | | 92 % |
 | found, 40 to 80 µm | **85 %** | | 89 % |
 | found, over 80 µm | **96 %** | | 98 % |
-| found, all from 20 µm | **89 %** | 77 to 95 % | 92 % |
-| traced lines that are real | **97 %** | 97 to 98 % | 93 % |
-| flow direction given | **89 %** | | 81 % |
-| flow direction right, where given | **97 %** | 96 to 97 % | 96 % |
-| true bifurcations and merges found | **45 %** of 424 | | 56 % of 111 |
-| traced nodes that are real | **49 %** of 388 | | 52 % of 119 |
-| nodes given a type: place and type both right | **62 %** of 161 | | 70 % of 46 |
-| true crossovers found | **34 %** of 1820 | | 42 % of 460 |
-| traced crossovers that are real | **95 %** of 654 | | 89 % of 216 |
+| found, all from 20 µm | **90 %** | 79 to 96 % | 92 % |
+| traced lines that are real | **96 %** | 92 to 98 % | 90 % |
+| flow direction given | **88 %** | | 85 % |
+| flow direction right, where given | **97 %** | 96 to 97 % | 97 % |
+| true bifurcations and merges found | **44 %** of 424 | | 61 % of 111 |
+| traced nodes that are real | **47 %** of 399 | | 58 % of 118 |
+| nodes given a type: place and type both right | **60 %** of 157 | | 80 % of 51 |
+| true crossovers found | **36 %** of 1820 | | 43 % of 460 |
+| traced crossovers that are real | **93 %** of 709 | | 84 % of 232 |
 
 **What is missed is mostly faint.** In the six recordings, of vessels 40 to 80 µm wide, 95 % is found where they take
-away at least 6 % of the light and 32 % where they take less (veins deep in the tissue, 17 % of the length). At 20 to
-40 µm the same two figures are 93 % and 82 %.
+away at least 6 % of the light and 34 % where they take less (veins deep in the tissue, 17 % of the length). At 20 to
+40 µm the same two figures are 93 % and 83 %.
 
-**One vessel is rarely one line.** The longest single line covers on average 49 % of a long vessel of 10 to 20 µm, 51 %
-at 20 to 40, 49 % at 40 to 80, and 34 % over 80 µm.
+**One vessel is rarely one line.** The longest single line covers on average 51 % of a long vessel of 10 to 20 µm, 53 %
+at 20 to 40, 50 % at 40 to 80, and 31 % over 80 µm.
 
 Earlier test sets, from the reports on the tracker that this package was made from, without pruning:
 
@@ -124,3 +124,13 @@ recordings, far too slow for a camera.
 With the same counted clock the package and the original were run on a synthetic recording (p401, 885 frames) and on
 a 43 s recording of an eye (2552 frames). All 961 and 2276 calls of the step network, every frame's placement, all 827 and 935 lines, and
 every edge, junction and crossing of the finished networks were identical.
+
+Since then the package departs from the original in one place, on purpose. A frame taken while the eye moved 4 to 8 px
+since the frame before goes into the average but not into the slowly moving average from which the flicker is
+measured. Where such a frame was the first to show a part of the view, the original left the moving average there at
+zero, so that part flickered as if the blood in it raced, and since the motion map is scaled by its spread over the
+whole view, the map was weakened everywhere else too. The package starts the moving average there with that frame. In
+the bundled clip 41 of 149 kept frames are of this kind. On the six one-field recordings of `test_V4` the mend found
+more (thin vessels 83 → 86 %, true crossovers 34 → 36 %) and drew a little more that is not there (traced lines that
+are real 97 → 96 %, typed nodes right 62 → 60 %); the accuracy tables above are measured with it. The confidence and
+pruning rules were fitted on runs with the old map and have not been fitted again.

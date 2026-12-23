@@ -200,6 +200,8 @@ class Stabiliser:
                 rate = torch.maximum(1.0 / (m.count + 1.0), torch.full_like(m.count, 1.0 / s.forget))
                 self.moving = torch.where(both, self.moving + rate * (shown - self.moving),
                                           torch.where(covered, shown, self.moving))
+            else:                                                              # a pixel this frame shows first starts here, not at 0
+                self.moving = torch.where(covered & (m.count == 0), frame - level, self.moving)
         if for_flow:
             i = m.next_place
             m.last_frames[i], m.last_changes[i], m.last_index[i] = shown, change, t
