@@ -167,8 +167,9 @@ def illumination(shape, scene: Scene, rng):
 class Renderer:
     """Renders frames of one scene from its cells, with the motion, texture and illumination fixed per burst."""
 
-    def __init__(self, scene: Scene, network, rng, motion: Motion, supersample=2):
+    def __init__(self, scene: Scene, network, rng, motion: Motion, supersample=2, view=None):
         self.scene = scene
+        self.view = view                  # synth.lamp.FieldView: the lamp's true camera (None: straight down the normal)
         self.network = network
         self.rng = rng
         self.motion = motion
@@ -201,10 +202,20 @@ class Renderer:
         # at every pixel (fine grid), split into a few levels for the slab blur
         hf, wf = self.fine
         yy, xx = np.mgrid[0:hf, 0:wf].astype(np.float32)
-        surface = np.column_stack([self.origin[0] + (xx.ravel() + 0.5) * self.fine_um,
-                                   self.origin[1] + (yy.ravel() + 0.5) * self.fine_um, np.zeros(xx.size)])
-        self.surface_depth = self.camera_depth(surface).reshape(hf, wf).astype(np.float32)
-        self.sag_levels = np.linspace(float(self.surface_depth.min()), float(self.surface_depth.max()), 4)
+        if view is not None:
+            # every pixel's own ray: the surface's axial distance behind the point under the axis, wherever the
+            # globe's nearest point lies (in the field or beyond it)
+            depth, _, _, _ = view.surface((xx - (supersample - 1) / 2.0) / supersample, (yy - (supersample - 1) / 2.0) / supersample)
+            self.surface_depth = np.nan_to_num(depth, nan=float(np.nanmax(depth)) if np.isfinite(depth).any() else 0.0).astype(np.float32)
+        else:
+            surface = np.column_stack([self.origin[0] + (xx.ravel() + 0.5) * self.fine_um,
+                                       self.origin[1] + (yy.ravel() + 0.5) * self.fine_um, np.zeros(xx.size)])
+            self.surface_depth = self.camera_depth(surface).reshape(hf, wf).astype(np.float32)
+        lo, hi = float(self.surface_depth.min()), float(self.surface_depth.max())
+        n_levels = 4
+        if view is not None:              # an oblique view spans far more depth: levels no more than 0.6 fine px of blur apart
+            n_levels = int(np.clip(np.ceil((hi - lo) * o.defocus_um_per_um / (0.6 * self.fine_um)) + 1, 4, 12))
+        self.sag_levels = np.linspace(lo, hi, n_levels)
         self.glints = self._glints(rng)
 
     def _glints(self, rng):
@@ -220,7 +231,12 @@ class Renderer:
 
         The surface coordinates are arc lengths from the field's centre (an azimuthal equidistant map of the
         sphere), so a point at arc distance r and depth z lies at polar angle theta = r / R from the camera axis,
-        at radius R - z from the eye's centre."""
+        at radius R - z from the eye's centre.
+
+        With a view (synth.lamp.FieldView) the lamp's camera projects the points as it stands: at any angle to the
+        surface, the depth being the axial distance behind the surface point under its axis."""
+        if self.view is not None:
+            return self.view.project(xyz)
         R = self.scene.optics.eye_radius_um
         u = xyz[:, 0] - self.centre_um[0]
         v = xyz[:, 1] - self.centre_um[1]

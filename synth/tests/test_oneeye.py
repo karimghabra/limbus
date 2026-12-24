@@ -1,0 +1,197 @@
+"""One eye at the slit lamp (synth.oneeye): the vessel light law against the Monte Carlo reference, and a small
+patient on a small eye recorded end to end (a straight and an oblique field, a few frames, on the processor).
+
+    python -m pytest synth/tests/test_oneeye.py       # ~1-2 min (the eye and the patient are grown once)
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+
+import numpy as np
+import pytest
+
+from synth import lamp as L
+from synth.oneeye import light as LM
+
+
+# ----------------------------------------------------------------------------------- the light law (numpy only)
+
+def test_light_law_matches_the_monte_carlo_reference():
+    """The fitted law's peak contrast and width of single straight vessels against the reference's own values
+    (docs/synthetic_conjunctiva_anatomy.md §13.4: lamp 45°, V4.1's spectrum, mu_scale 1, the reference's blood
+    absorption): within 15 % of the contrast (0.005 absolute for the faintest) and 20 % of the width."""
+    rows = LM.load_params()["reference"]["rows"]
+    assert len(rows) == 9
+    for r in rows:
+        x, c = LM.profile(r["z_um"], r["d_um"], mu_scale=1.0)
+        peak, width = float(c.max()), LM.fwhm(x, c)
+        assert abs(peak - r["contrast"]) <= max(0.15 * r["contrast"], 0.005), (r, peak)
+        assert abs(width - r["fwhm_um"]) <= 0.20 * r["fwhm_um"], (r, width)
+
+
+def test_light_law_falls_with_depth_and_rises_with_calibre():
+    c = {(z, d): LM.contrast(z, d, mu_scale=1.0) for z in (100, 220, 400, 550) for d in (20, 80, 150)}
+    for d in (20, 80, 150):
+        assert c[(100, d)] > c[(220, d)] > c[(400, d)] > c[(550, d)]
+    for z in (100, 220, 400, 550):
+        assert c[(z, 20)] < c[(z, 80)] < c[(z, 150)]
+    # the halo of the light's way in darkens deep vessels more than shallow ones
+    gain = lambda z: LM.contrast(z, 80, mu_scale=1.0) / LM.contrast(z, 80, mu_scale=1.0, in_pass=False)
+    assert gain(550) > gain(100) > 1.0
+
+
+def test_light_parameters_carry_their_provenance_and_calibration():
+    P = LM.load_params()
+    for key in ("law", "reference", "fit", "held_out"):
+        assert P["provenance"][key]
+    assert sorted(map(float, P["depths"])) == [60.0, 100.0, 150.0, 220.0, 300.0, 400.0, 550.0, 700.0]
+    cal = P["calibration"]
+    assert 0.3 < cal["mu_scale"] < 3.0
+    assert LM.Light().resolved_mu_scale() == cal["mu_scale"]
+    assert LM.Light(mu_scale=1.0).resolved_mu_scale() == 1.0
+    assert LM.Light().vessels == "mc" and LM.Light().in_pass
+
+
+# ----------------------------------------------------------------------------------- a recording end to end
+
+@pytest.fixture(scope="module")
+def small(tmp_path_factory):
+    pytest.importorskip("torch")
+    pytest.importorskip("networkx")
+    from synth.eye import Eye
+    from synth.oneeye import OneEye, fit_scale, v41_patient
+    eye = Eye(seed=3, fine_region=(75.0, 105.0, 0.0, 5000.0))
+    oe = OneEye(3, eye, patient=v41_patient(3, field=(320, 160), log=lambda *a: None), log=lambda *a: None)
+    scale, target = fit_scale(oe)
+    return oe, scale, target, tmp_path_factory.mktemp("oneeye")
+
+
+def test_patch_lies_on_the_globe_with_the_eyes_pressures(small):
+    oe, scale, target, _ = small
+    R = oe.eye.R
+    pts = oe.frame.to_eye(np.asarray(oe.net.nodes, float))
+    # every patch node lies on or under the globe's surface by its depth
+    depth = R - np.linalg.norm(pts, axis=1)
+    assert np.allclose(depth, np.asarray(oe.net.nodes)[:, 2], atol=1.0)
+    # every boundary node takes a pressure from the eye, and the patch's flow is conserved
+    assert set(oe.net.boundary_pressure) == set(oe.net.boundary)
+    err, _ = oe.flow.conservation(oe.net)
+    assert err < 1e-6
+    d = np.array([e.diameter for e in oe.net.edges])
+    sel = (d >= 10) & (d < 40)
+    assert abs(np.median(np.abs(oe.flow.rbc_velocity)[sel]) / target - 1) < 0.02
+    assert scale > 0
+
+
+def test_fixation_plan_straight_steps_and_one_oblique(small):
+    from synth.oneeye import fixations
+    oe = small[0]
+    base = L.State(seed=3, lamp_yaw_deg=30.0, light_yaw_deg=-30.0, sensor_px=(160, 64))
+    plan = fixations.plan(oe, n_steps=3, base=base)
+    names = [n for n, _, _ in plan]
+    assert names == ["straight", "step1", "step2", "step3", "oblique"]
+    assert len({s for _, _, s in plan}) == len(plan)
+    R = oe.eye.R
+    st0 = plan[0][1]
+    assert fixations.incidence_deg(st0, R) < 0.01
+    for (_, a, _), (_, b, _) in zip(plan[:-2], plan[1:-1]):
+        step = np.hypot(b.gaze_deg[0] - a.gaze_deg[0], b.gaze_deg[1] - a.gaze_deg[1])
+        assert abs(step - 4.0) < 1e-6
+    ob = plan[-1][1]
+    assert 8.0 <= fixations.incidence_deg(ob, R) <= 12.0
+    # the oblique field looks at the straight field's tissue
+    e0, e1 = fixations._hit_eye(st0, R), fixations._hit_eye(ob, R)
+    assert np.linalg.norm(e0 - e1) < 1.0
+    # the same seed gives the same plan
+    again = fixations.plan(oe, n_steps=3, base=base)
+    assert [s.to_dict() for _, s, _ in again] == [s.to_dict() for _, s, _ in plan]
+
+
+@pytest.fixture(scope="module")
+def recorded(small):
+    from synth.oneeye import Fixation, fixations, record
+    oe, _, _, out = small
+    base = L.State(seed=3, lamp_yaw_deg=30.0, light_yaw_deg=-30.0, sensor_px=(160, 64))
+    plan = dict((n, (st, s)) for n, st, s in fixations.plan(oe, n_steps=1, base=base))
+    metas = {}
+    for name in ("straight", "oblique"):
+        st, s = plan[name]
+        metas[name] = record(oe, Fixation(state=st, seconds=0.04, session=s), str(out), f"burst_{name}", device="cpu", log=lambda *a: None)
+    return oe, out, metas, plan
+
+
+def test_recording_writes_the_recorders_format_and_the_truth(recorded):
+    import tifffile
+    oe, out, metas, _ = recorded
+    for name, m in metas.items():
+        b = out / f"burst_{name}"
+        frames = sorted(b.glob("frame_*.tif"))
+        assert len(frames) == m["frames"] == 4
+        img = tifffile.imread(frames[0])
+        assert img.shape == (64, 160) and img.dtype == np.uint16 and 0 < img.mean() < 4095
+        man = json.load(open(b / "manifest.json"))
+        assert man["acquisition_requested"]["width"] == 160
+        for f in ("truth3d.npz", "crossings.json", "clean0.npy", "meta.json", "path.npz"):
+            assert (out / f"burst_{name}_truth3d" / f).exists()
+        assert m["device"] == "cpu" and m["light"]["vessels"] == "mc"
+
+
+def test_legacy_truth_has_what_the_trackers_data_preparation_reads(recorded):
+    import pickle
+    _, out, metas, _ = recorded
+    for name in metas:
+        d = out / f"burst_{name}_truth"
+        T = pickle.load(open(d / "truth.pkl", "rb"))
+        cam = np.load(d / "camera.npz")
+        od = np.load(d / "clean.npz")["od_clean"]
+        assert od.shape == (T["H"], T["W"]) == (64, 160)
+        for k in ("dx_px", "dy_px", "rotation_rad"):
+            assert len(cam[k]) == T["NF"]
+        assert metas[name]["legacy"]["resid_max_px"] < 2.0
+        vis = 0
+        for e in T["edges"]:
+            for k in ("px", "od_own", "overlap_above", "overlap_below", "inside", "d_um", "depth", "u_rbc_mm_s"):
+                assert len(e[k]) == len(e["s"]), k
+            vis += int(e["visible"].sum())
+        assert vis > 50
+        # the truth's lines lie on the vessels of frame 0's noise-free image: darker there than across the field
+        px = np.concatenate([e["px"][e["visible"] & (e["d_um"] > 15)] for e in T["edges"]])
+        ix, iy = np.clip(np.round(px[:, 0]).astype(int), 0, T["W"] - 1), np.clip(np.round(px[:, 1]).astype(int), 0, T["H"] - 1)
+        assert np.median(od[iy, ix]) > 3 * max(np.median(od), 1e-3)
+
+
+def test_oblique_field_sees_the_globe_from_one_side(recorded):
+    oe, out, metas, plan = recorded
+    z0 = np.load(out / "burst_straight_truth3d" / "truth3d.npz")
+    z1 = np.load(out / "burst_oblique_truth3d" / "truth3d.npz")
+    assert bool(z0["telecentric"]) and bool(z1["telecentric"])
+    m0, m1 = metas["straight"]["rig"], metas["oblique"]["rig"]
+    assert m0["incidence_deg"] < 0.01 and 8.0 <= m1["incidence_deg"] <= 12.0
+    # straight on the nearest point is the field's centre; obliquely it lies beyond an edge of the field
+    assert np.allclose(m0["nearest_point_px"], [80.0, 32.0], atol=0.5)
+    ny = m1["nearest_point_px"][1]
+    assert ny < 0 or ny > 64
+    # the surface's axial distance changes across the oblique field (focus follows the true distance)
+    from synth.oneeye.truth3d import Truth3D
+    f = Truth3D(str(out / "burst_oblique_truth3d")).frame(0)
+    sel = f["in_frame"] & (f["depth_um"] < 120)
+    slope = np.polyfit(f["px"][sel, 1], f["Z"][sel], 1)[0] / L.State(sensor_px=(160, 64)).um_per_px
+    assert abs(abs(slope) - math.tan(math.radians(m1["incidence_deg"]))) < 0.08
+    # the same vessels are seen in both fields
+    seen0 = set(np.unique(z0["patient_edge"]))
+    seen1 = set(np.unique(z1["patient_edge"]))
+    assert len(seen0 & seen1) >= 0.5 * min(len(seen0), len(seen1))
+
+
+def test_old_light_law_stays_selectable(recorded):
+    from synth.oneeye import Fixation, record
+    oe, out, _, plan = recorded
+    st, s = plan["straight"]
+    m = record(oe, Fixation(state=st, seconds=0.02, session=s), str(out), "burst_v41", light=LM.Light(vessels="v41"), device="cpu",
+               write_truth=False, log=lambda *a: None)
+    assert m["light"]["vessels"] == "v41" and m["frames"] == 2
+    a = np.load(out / "burst_straight_truth3d" / "clean0.npy")
+    assert a.shape == (64, 160)
+    assert os.path.exists(out / "burst_v41" / "frame_000001.tif")

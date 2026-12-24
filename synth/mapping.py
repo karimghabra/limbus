@@ -40,18 +40,24 @@ import numpy as np
 from scipy.optimize import least_squares
 from skimage.registration import phase_cross_correlation
 
+from . import lamp as L
 from . import media
-from .gaze import direction_of, listing
+from .lamp import listing
 
 
 # ----------------------------------------------------------------------------------------------- planning
 
 def gaze_for(lamp, s_um, clock_deg):
-    """The gaze (h, v) degrees that brings a surface point (s, clock) of the eye under the camera's axis."""
+    """The gaze (h, v) degrees that brings a surface point (s, clock) of the eye under the camera's axis (the lamp's
+    state: wherever its axis meets the globe, whether through the eye's centre or not)."""
     g = lamp.eye.globe
     p = g.point(s_um, clock_deg, 0.0)
     p = p / np.linalg.norm(p)
-    a = direction_of(*lamp.aim)
+    rest = lamp.pose_at((0.0, 0.0))
+    hit = L.axis_hit(rest, g.R)
+    if hit is None:
+        raise ValueError("the camera's axis misses the globe")
+    a = (hit - rest.h) / g.R
 
     def residual(x):
         return listing(*x) @ p - a
@@ -159,27 +165,46 @@ class Mapper:
         self._clock = self.c0 + np.degrees((cols + 0.5) * um_per_px / self.r_ref)
         self._xyz = None
 
-    # the camera's projection: it sees the globe orthographically along its axis (synth.camera), and the vessels lie
-    # some way below the surface, so a field pixel is matched to the direction of a point on the sphere of the
-    # vessels' typical depth (z_reg), which keeps the parallax between overlapping fields small
+    # the camera's projection: the lamp's camera (synth.lamp) at the angle it stands to the tissue, which the burst's
+    # placement carries along (cam: SlitLamp.camera_in_field, the camera in the frame of the tissue under its axis);
+    # the vessels lie some way below the surface, so a field pixel is matched to the direction of a point on the
+    # sphere of the vessels' typical depth (z_reg), which keeps the parallax between overlapping fields small
     def _axes(self, pose_s, pose_clock, roll_deg):
         c, e1, e2 = self.g.frame(pose_s, pose_clock)
         r = math.radians(roll_deg)
         return np.asarray(c), math.cos(r) * e1 + math.sin(r) * e2, -math.sin(r) * e1 + math.cos(r) * e2
 
-    def _pixels_to_directions(self, pose_s, pose_clock, roll_deg, um_cam, w, h):
+    def _camera_in_eye(self, pose_s, pose_clock, roll_deg, cam):
+        """The camera (position, axis, right, down; eye coordinates) of a field placed at a pose."""
         c, a1, a2 = self._axes(pose_s, pose_clock, roll_deg)
+        B = np.stack([a1, a2, c], 1)
+        return B @ cam["C"], B @ cam["a"], B @ cam["r"], B @ cam["d"]
+
+    def _pixels_to_directions(self, pose_s, pose_clock, roll_deg, cam, w, h):
+        C, a, r, d = self._camera_in_eye(pose_s, pose_clock, roll_deg, cam)
         Rr = self.g.R - self.z_reg
         yy, xx = np.mgrid[0:h, 0:w].astype(np.float64)
-        X, Y = (xx - w / 2) * um_cam, (yy - h / 2) * um_cam
-        Z = np.sqrt(np.clip(Rr ** 2 - X ** 2 - Y ** 2, 0, None))
-        return (Z[..., None] * c + X[..., None] * a1 + Y[..., None] * a2) / Rr
+        X, Y = (xx - w / 2) * cam["um"], (yy - h / 2) * cam["um"]       # rows run up the field (synth's frames)
+        if cam["telecentric"]:
+            o = C + X[..., None] * r - Y[..., None] * d
+            u = np.broadcast_to(a, o.shape)
+        else:
+            u = a + (X / cam["Z0"])[..., None] * r - (Y / cam["Z0"])[..., None] * d
+            u = u / np.linalg.norm(u, axis=-1, keepdims=True)
+            o = np.broadcast_to(C, u.shape)
+        b = np.einsum("...i,...i", o, u)
+        disc = b * b - (np.einsum("...i,...i", o, o) - Rr * Rr)
+        t = -b - np.sqrt(np.clip(disc, 0, None))
+        p = o + t[..., None] * u
+        return p / np.linalg.norm(p, axis=-1, keepdims=True)
 
-    def _directions_to_pixels(self, u, pose_s, pose_clock, roll_deg, um_cam, w, h):
-        c, a1, a2 = self._axes(pose_s, pose_clock, roll_deg)
-        Rr = self.g.R - self.z_reg
-        return (Rr * (u @ a1) / um_cam + w / 2).astype(np.float32), (Rr * (u @ a2) / um_cam + h / 2).astype(np.float32), \
-            (u @ c) > 0.5
+    def _directions_to_pixels(self, u, pose_s, pose_clock, roll_deg, cam, w, h):
+        C, a, r, d = self._camera_in_eye(pose_s, pose_clock, roll_deg, cam)
+        q = (self.g.R - self.z_reg) * u - C
+        X, Y, Z = q @ r, -(q @ d), q @ a
+        if not cam["telecentric"]:
+            X, Y = X * cam["Z0"] / Z, Y * cam["Z0"] / Z
+        return (X / cam["um"] + w / 2).astype(np.float32), (Y / cam["um"] + h / 2).astype(np.float32), (-(u @ a)) > 0.5
 
     # chart <-> globe
     def chart_xyz(self):
@@ -196,19 +221,19 @@ class Mapper:
         row the columns of its widest one, so a column is um_per_px there and narrower on the shorter circles."""
         return self.um * self.g.R * math.sin(float(self.g.theta(s_um))) / self.r_ref
 
-    def _field_lookup(self, pose_s, pose_clock, roll_deg, um_cam, w, h):
+    def _field_lookup(self, pose_s, pose_clock, roll_deg, cam, w, h):
         """For every chart pixel, its pixel in a camera field at that pose (float maps), and which fall inside."""
         u = self.chart_xyz() / self.g.R
-        px, py, front = self._directions_to_pixels(u, pose_s, pose_clock, roll_deg, um_cam, w, h)
+        px, py, front = self._directions_to_pixels(u, pose_s, pose_clock, roll_deg, cam, w, h)
         inside = (px >= 0) & (px <= w - 1) & (py >= 0) & (py <= h - 1) & front
         return px, py, inside
 
-    def _burst_in_field(self, prev, pose_s, pose_clock, roll_deg, um_cam, w, h):
+    def _burst_in_field(self, prev, pose_s, pose_clock, roll_deg, cam, w, h):
         """An earlier burst's vesselness seen in a camera field at a pose (NaN where it saw nothing)."""
-        u = self._pixels_to_directions(pose_s, pose_clock, roll_deg, um_cam, w, h)
+        u = self._pixels_to_directions(pose_s, pose_clock, roll_deg, cam, w, h)
         ps, pc, proll = prev["pose"]
         pw, ph = prev["size"]
-        mx, my, front = self._directions_to_pixels(u, ps, pc, proll, prev["um"], pw, ph)
+        mx, my, front = self._directions_to_pixels(u, ps, pc, proll, prev["cam"], pw, ph)
         img = np.where(prev["valid"], prev["ves"], np.nan).astype(np.float32)
         out = cv2.remap(img, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=np.nan)
         out[~front] = np.nan
@@ -278,6 +303,7 @@ class Mapper:
         # where the field should be: the commanded gaze through the fixed camera (the first kept frame), moved by the
         # head's slow drift on the chin rest as the last accepted registrations measured it
         pose, roll = lamp.field_pose(gaze)
+        cam = lamp.camera_in_field(gaze)                   # the lamp's state: where its camera stands to that tissue
         s_p, c_p = pose.s_mm * 1000.0, pose.clock_deg
         predicted = self.g.point(s_p, c_p, 0.0)
         if self.corrections:
@@ -297,7 +323,7 @@ class Mapper:
             best = None
             measured = []
             for prev in self.bursts:
-                prior = self._burst_in_field(prev, s_p, c_p, roll, um_cam, w, h)
+                prior = self._burst_in_field(prev, s_p, c_p, roll, cam, w, h)
                 known = np.isfinite(prior)
                 overlap = known & valid
                 if overlap.mean() < 0.08:
@@ -351,7 +377,7 @@ class Mapper:
         yy, xx = np.mgrid[0:h, 0:w]
         centre = (np.minimum.reduce([xx, w - 1 - xx, yy, h - 1 - yy]) / (0.15 * min(w, h))).clip(0, 1)
         self.bursts.append(dict(index=index, pose=(s_p, c_p, roll), ves=ves.astype(np.float32), valid=valid,
-                                um=um_cam, mean=mean.astype(np.float32), flick=flick.astype(np.float32),
+                                um=um_cam, cam=cam, mean=mean.astype(np.float32), flick=flick.astype(np.float32),
                                 weight=(centre * valid).astype(np.float32) * len(kept), size=(w, h)))
         self.placements.append(dict(pose=(s_p, c_p, roll), shift_um=shift_um, kept=len(kept), first=int(kept[0]),
                                     **diagnostics))
@@ -401,7 +427,7 @@ class Mapper:
         """Add one burst into the chart at its place, weighted towards the field's centre."""
         s_p, c_p, roll = burst["pose"]
         w, h = burst["size"]
-        px, py, inside = self._field_lookup(s_p, c_p, roll, burst["um"], w, h)
+        px, py, inside = self._field_lookup(s_p, c_p, roll, burst["cam"], w, h)
         if not inside.any():
             return
         sample = lambda img: cv2.remap(img.astype(np.float32), px, py, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT,

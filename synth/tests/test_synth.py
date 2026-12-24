@@ -471,6 +471,16 @@ def test_lumped_beds_are_not_drawn(eye):
     assert export(eye)["n_edges"] == sum(e.kind != "bed" and len(e.points) >= 2 for e in eye.network.edges)
 
 
+def test_viewer_page_takes_a_slit_lamp_state(eye, tmp_path):
+    from synth import lamp as L
+    from synth.eyeview import write_viewer
+    st = L.State(gaze_deg=(-35.0, 0.0), joystick_mm=(0.0, -2.0))
+    st.save(tmp_path / "state.json")
+    html = write_viewer(eye, tmp_path / "eye.html", state=tmp_path / "state.json").read_text()
+    data = json.loads(html.split('<script type="application/json" id="eyedata">', 1)[1].split("</script>", 1)[0])
+    assert data["lamp"] == L.eye_view(st, eye.globe.R)
+    assert "the slit lamp's view" in html
+
 def test_every_perfused_vessel_flows_at_every_level(eye):
     """Every vessel the network perfuses carries red cells in every view that draws it, at every magnification
     (the views are selections of the eye's one solved network), and a view draws every vessel in its field."""
@@ -586,3 +596,24 @@ def test_slit_lamp_and_mapper(eye):
     up, _ = lamp.lid_margins(0.0)
     down, _ = lamp.lid_margins(-20.0)
     assert down < up
+
+
+def test_slit_lamp_sees_the_globe_obliquely(eye):
+    """The lamp lowered by the joystick sees the tissue under its axis at asin(2 mm / R) to the normal: the globe's
+    nearest point lies beyond the top of the field, the top of the field nearer the camera than the bottom, and a
+    burst renders through that view."""
+    from synth.gaze import SlitLamp
+    from synth.mapping import gaze_for
+    scene = replace(eye.scene, width_px=320, height_px=240, margin_um=150.0)
+    straight = SlitLamp(eye, aim=(40.0, 0.0), scene=scene, seed=1)
+    lamp = SlitLamp(eye, scene=scene, seed=1, state=replace(straight.state, joystick_mm=(0.0, -2.0)))
+    assert (lamp.scene.width_px, lamp.scene.height_px) == (320, 240)
+    assert lamp.scene.anatomy.um_per_px == pytest.approx(scene.anatomy.um_per_px)
+    gaze, err = gaze_for(lamp, 3000.0, 88.6)
+    assert err < 1e-6
+    view = lamp.view(gaze)
+    assert view.incidence_deg == pytest.approx(math.degrees(math.asin(2000.0 / eye.globe.R)), abs=0.05)
+    depth, *_ = view.surface(np.array([160.0, 160.0]), np.array([0.0, 240.0]))
+    assert depth[1] < depth[0] - 50.0                     # the top row (synth row 240) the nearer
+    burst = lamp.record(gaze, n_frames=2)
+    assert burst.result.frames.shape == (2, 240, 320) and np.isfinite(burst.result.frames).all()

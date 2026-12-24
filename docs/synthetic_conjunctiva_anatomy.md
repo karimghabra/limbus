@@ -838,6 +838,225 @@ targets so that different parts of the conjunctiva come under the camera.
   column as 4 µm, which overstates the along-limbus part of each error by up to about a third at the limbal edge
   of this region, so the figures above are upper bounds.
 
+## 13. One eye at the slit lamp: the true camera, the V4.1 generator and its light
+
+The whole eye (§11), the patient in the head (§12) and the realistic V4.1 recordings the tracker trains on are one
+system here: one globe, one slit lamp described by a JSON state, one moving patient, and recordings with exact 3D
+truth.
+
+### 13.1 The slit lamp as a camera (`synth.lamp`)
+
+The camera is a true camera on the lab frame, not a view straight down onto the tissue:
+- It stands at C = −a (R + working distance) + joystick + focus travel. The axis a looks back at the eye from the
+  microscope's yaw and pitch, and the joystick moves it across its axis without refocusing.
+- It projects telecentrically by default (assumed: a slit lamp's objective is close to telecentric at these fields)
+  or in perspective about C.
+- Its scale is 52.16 µm per pixel at 1× (the ruler's 3.26 µm/px at 16×, §1.3) and its working distance 100 mm
+  (assumed), both in `anatomy.Instrument`.
+- The state's fields, frames and outputs are in docs/slit_lamp_state.md.
+
+The globe's nearest point to the camera is where its normal points at the camera. It falls at the field's centre only
+when the axis passes through the eye's centre. Moving the joystick or the head off that line puts it anywhere in the
+field or outside it: with the microscope 2 mm low, the top of the field is nearest and the nearest point lies beyond
+the top edge.
+
+Every renderer draws each pixel at its own distance:
+- **Rendering** (`synth.camera.Renderer(view=...)`): the globe is ray-cast for every pixel, and focus blur follows the
+  true axial distance from the focal plane (`synth.lamp.FieldView`).
+- **Readers of the state:** `synth.gaze.SlitLamp` (whose `field_pose` used to look straight down at the field's
+  centre), `synth.mapping` (which ray-casts its pixels through the camera of each burst) and the 3D page
+  (`synth.eyeview`, which shows the camera's field and the nearest point).
+
+### 13.2 The V4.1 generator (`synth.twin`)
+
+The V4.1 training recordings came from a generator kept outside this repository. Its copy of `synth` was an
+unchanged older copy of this one, so nothing needed merging. `synth.twin` holds only what V4.1's patients and
+renderer need, its imports made relative:
+- `vsnet`: the anatomy grown by `vesselscene` and turned into splines, Murray's law at its junctions (`murray`);
+- `sparse` and `junctions`: thin vessels' irregular cells and merging lumens;
+- `acq`: the acquisition measured on the reference recordings;
+- `video`: the frame renderer, run in torch by `gpucam`;
+- `rawcam`: the recorder's format;
+- `engine` and `family`: patients and sessions.
+
+Functions that V4.1's own patients never ran were removed, judged by coverage over seven patients and a full render.
+Rebuilt with this package, those seven patients have networks identical to the generator's own (every point,
+diameter and flow). A render of the same fixation agrees with the generator's frames except for the light across the
+field. The lamp's beam footprint is not modelled here (§13.4), so the field keeps V4.1's own fall-off. Single frames,
+each divided by its own smooth light, correlate at 0.994, and the spread of vessel contrast is the same (0.0512
+against 0.0514).
+
+### 13.3 One eye (`synth.oneeye`)
+
+**The patch on the eye.** A V4.1 patient is a flat patch of tissue. `OneEye` cuts it to the bulbar conjunctiva:
+11.5 × 7.1 mm, its limbal edge 300 µm from the limbus, short of the fornix. It lays the patch on the patient's whole
+eye at the temporal conjunctiva (clock 90°), mirrored where the patient's limbus lies on the patch's other side. The
+eye's own vessels there are not drawn.
+
+**Pressures from the eye.** Every boundary node of the patch takes its pressure from the eye's vessels of the same
+side (arterial or venous):
+- the eye's vessels near the node, weighted by distance (Gaussian, 500 µm) and by calibre (log-normal, SD ln 1.8),
+  within 1.5 mm;
+- the patch's flow is then solved again (§6).
+
+This is one-way coupling: the eye drives the patch, the patch does not load the eye. `fit_scale` scales the eye's
+pressure drop over the patch (about 0.36 for patient 564) so that the median red-cell speed of the 10–40 µm vessels
+is V4.1's own.
+
+**What moves.** Only the patient and the lamp:
+- **Fixational motion.** V4.1's measured motion (tremor, drift, microsaccades and small gaze shifts, roll) turns the
+  eye about its centre. A measured image shift of (dx, dy) px is the rotation that moves the surface point under a
+  straight-on camera by as much. Deeper tissue moves less (parallax within a burst), and an oblique view
+  foreshortens it.
+- **Focus.** V4.1's measured focal path moves the eye along the camera's axis against a fixed focal plane.
+- **Nothing else.** No frame is warped after rendering.
+
+**Lids.** Each pixel's ray meets the globe in head coordinates, and the upper lid follows the eye's vertical rotation
+(§12).
+
+**Depth of field** (`anatomy.OneEyeOptics`). Blur sigma² = psf² + (0.045 D)² + (431.4 (path/500 µm)^4.82)² µm²,
+with D the axial distance from the focal plane and path the slant path through the tissue above. The fit:
+- Thirteen recordings were fitted, each with its own nearest point and focal depth, neither of which is recorded.
+- Sharpness across the field rules out slopes of 0.02 and below (misfit 1364 at 0.02 against 846 at 0.045, 13
+  recordings).
+- Slopes from 0.045 to 0.14 fit about as well, so 0.045 is the lowest slope the recordings accept.
+- With that slope, the scatter term (431.4 µm at 500 µm, power 4.82) keeps V4.1's blur at the field centre for
+  vessels below focus.
+- A through-focus series of a tilted flat target would settle the slope.
+
+**Truth.** Each recording writes its exact truth to BURST_truth3d:
+- every centreline sample on the patch and on the globe, with width and red-cell speed;
+- every frame's pose (gaze rotation and eye centre) at mid-exposure and at the exposure's ends, and every edge's
+  pulse;
+- the camera, frame 0's crossings (which vessel is in front) and frame 0's noise-free vessel image.
+
+`truth3d.write_legacy` writes V4.1's truth layout (truth.pkl, camera.npz, clean.npz) to BURST_truth. That is what the
+tracker's data preparation reads. Its per-frame map is a similarity, so its residual (median 0.1–0.3 px, at most
+2.3 px over a 0.3 s burst) carries the parallax and foreshortening it leaves out.
+
+**Fixations** (`fixations.plan`). Each patient gets a seeded plan:
+- one straight-on field (the axis through the eye's centre) on a random point of the patch;
+- small gaze steps of 4° from it (about 0.86 mm, a third of the field's height);
+- one oblique field of 8–12°: the microscope moved across its axis by R sin(angle), the gaze bringing the straight
+  field's tissue back under the axis.
+
+Every field is focused 150 µm below the surface on the axis and keeps clear of the lids.
+
+### 13.4 How a vessel darkens the image (`synth.oneeye.light`)
+
+**The reference.** Photon transport (Monte Carlo) was traced through the eye wall:
+- epithelium 0–45 µm (scattering half the stroma's; no value exists);
+- conjunctival stroma to 240 µm (μs 19.6 /mm at 500 nm, rabbit [Nemati1996]);
+- Tenon's capsule and episclera to 500 µm (the geometric mean of stroma and sclera; no value exists);
+- sclera to 1050 µm (μs′ 7.0 /mm at 500 nm, human [Bashkatov2009]), over an absorbing uvea;
+- g 0.9 assumed throughout (never measured);
+- straight vessels of blood at depths of 60–700 µm and calibres of 10–150 µm, blood absorption at the tube's
+  haematocrit [Bosschaart2014];
+- nine bands from 450 to 660 nm, with the lamp 45° from the camera's axis.
+
+**The law** (`Light(vessels="mc")`, the default). Per depth slab, with T1 the slab's single-pass transmission:
+
+    out = 1 − Ao [1 − ((1 − f) G(s1) + f G(s2)) * T1]      the light's way out (two Gaussians: the kernel has heavy tails)
+    in  = 1 − Ai [1 − shift_D G(si) * T1]                   the light's way in: a wide, weak halo moved along the beam
+    detected = product over slabs of out × in
+
+- G(s) carries the camera's point spread and each pixel's defocus in quadrature.
+- Transmission is blurred, not optical density: each detected path crosses the vessel once on its way out.
+- The seven parameters per depth (`synth/oneeye/light_params.json`, with their provenance) were fitted to the
+  reference's profiles over all calibres of each depth. They are interpolated in depth, and D is scaled by the
+  refracted beam angle.
+- Fitted on five depths only, the law's median peak-contrast error at the held-out depths and conditions was 2–3 %
+  (90th percentile 5–14 %), and its median width error 3–5 %. Those conditions were other beam angles, diffusers,
+  ambient light and a halogen spectrum; under a green filter the error was 6 %.
+
+The law against the reference (peak contrast, width at half maximum; `synth/tests/test_oneeye.py`):
+
+| depth, calibre (µm) | reference contrast | law | reference FWHM (µm) | law | V4.1's law (contrast) |
+|---|---|---|---|---|---|
+| 100, 20 | 0.062 | 0.065 | 20 | 19 | 0.116 |
+| 100, 80 | 0.263 | 0.264 | 76 | 77 | 0.313 |
+| 220, 20 | 0.025 | 0.022 | 48 | 54 | 0.066 |
+| 220, 80 | 0.179 | 0.182 | 110 | 101 | 0.259 |
+| 220, 150 | 0.339 | 0.341 | 181 | 186 | 0.354 |
+| 400, 80 | 0.078 | 0.078 | 383 | 415 | 0.043 |
+| 400, 150 | 0.191 | 0.192 | 428 | 481 | 0.111 |
+| 550, 80 | 0.043 | 0.040 | 652 | 713 | 0.008 |
+| 550, 150 | 0.109 | 0.106 | 644 | 737 | 0.022 |
+
+V4.1's law (`Light(vessels="v41")`, still selectable) gets it wrong in four ways:
+- it passes twice, which darkens thin vessels at 100–220 µm 2–3× too much;
+- it blurs optical density with one steep power-law Gaussian, which is too sharp at 220 µm and three times too wide
+  at 550 µm;
+- its veil takes 44 % of the light at 400 µm, where the reference loses little;
+- so deep large vessels fade far too much.
+
+The new law costs about 6–16 % more per frame on a graphics card (2.1 against 2.3–2.5 s per frame at 1920 × 632, on
+a shared card). The beam's footprint, its spread in the tissue, the slit's section and the glare of the tear film are
+not modelled. Glints stay synth's random spots fixed to the tissue, as they are in the recordings.
+
+**Calibration.** μ-scale (blood absorption over the literature's) was 0.77 in V4.1. It was re-calibrated for the new
+law:
+- one straight-on field of patient 564, 20 frames, was rendered at μ-scale 1.0, 1.6 and 2.4;
+- contrast by calibre was measured as on the recordings (synth.targets' vessel picture, mask and skeleton on a
+  12-frame registered mean; median 1 − exp(−od) on the skeleton per bin);
+- μ-scale was chosen by least squares on log contrast over the bins from 29 µm up, then checked by a render at the
+  chosen value: **1.3**.
+
+The bins below 29 µm are left out of the fit. They fall short at every μ-scale and under either law, a fault outside
+the light law (§13.6).
+
+| contrast by calibre bin (µm) | 7–16 | 16–29 | 29–49 | 49–82 | 82–130 | 130–326 |
+|---|---|---|---|---|---|---|
+| recordings, median of 9 (min–max) | 0.071 (0.038–0.082) | 0.097 (0.051–0.126) | 0.139 (0.073–0.165) | 0.205 (0.103–0.245) | 0.227 (0.111–0.347) | 0.290 (0.088–0.442) |
+| new law, μ-scale 1.0 | 0.042 | 0.055 | 0.070 | 0.121 | 0.215 | 0.349 |
+| **new law, μ-scale 1.3 (default)** | **0.044** | **0.060** | **0.078** | **0.119** | **0.249** | **0.420** |
+| new law, μ-scale 1.6 | 0.046 | 0.062 | 0.086 | 0.125 | 0.277 | 0.484 |
+| new law, μ-scale 2.4 | 0.048 | 0.070 | 0.100 | 0.130 | 0.353 | 0.608 |
+| V4.1's law (the patient's μ-scale 0.74) | 0.049 | 0.075 | 0.108 | 0.175 | 0.308 | 0.441 |
+
+**What is still uncertain.**
+- **The calibre trend.** No single μ-scale matches the recordings' rise of contrast with calibre. The widest vessels
+  are already too dark when the 29–82 µm ones are still too faint.
+- **Spectrum against μ-scale.** The spectrum sets that rise. With a monochrome camera, the detected spectrum and
+  μ-scale cannot be separated from recordings: both set the absorption seen in each band, and contrast by calibre
+  fixes only their combination. Telling them apart takes a bench measurement of the lamp and filter's spectrum at the
+  eye, through the instrument. A vessel phantom (tubes of blood at known depths in a scattering slab) would test the
+  law's depth dependence on the instrument itself.
+
+### 13.5 Running it
+
+```python
+from synth.gaze import patient
+from synth.oneeye import OneEye, fit_scale, Fixation, record, fixations
+eye = patient(564)                                  # 2-3 min, 0.4 GB; pickle it
+oe = OneEye(564, eye, cache_dir=CACHE)              # the V4.1 patient: ~8 min once at 1920 x 632, then from CACHE
+fit_scale(oe)
+for name, state, session in fixations.plan(oe):
+    record(oe, Fixation(state=state, session=session, seconds=0.5), OUT, f"burst_{name}")
+```
+
+A frame of 1920 × 632 takes about 2 s on a graphics card and about 40 s on three processor threads. The test
+(`synth/tests/test_oneeye.py`) grows a small eye and a small patient and records a straight and an oblique field of a
+few frames on the processor in about a minute. It is skipped when torch is not installed.
+
+### 13.6 Known faults
+
+- **The widest vessels run about 3× too fast.** The eye's pressures over the patch, scaled to V4.1's speeds in the
+  10–40 µm vessels, drive the 120 µm and wider vessels at a median 2.2 mm/s against V4.1's 0.77 mm/s (patient 564).
+- **There are no blinks.** The lids are drawn at each gaze, but they never close during a recording.
+- **Thin vessels are too faint.** Contrast in the 7–29 µm bins is about half the recordings' (table above), under
+  either light law and at any μ-scale. Suspects are the patch's anatomy (many thin vessels carry few cells), focus and
+  depth of field.
+- **One realistic patch.** It covers 11.5 × 7.1 mm. Fields must stay on it (`fixations.plan` keeps them there).
+  Elsewhere the eye's own coarser vessels are not drawn by this renderer.
+- **The direction of flow can change.** Under the eye's pressures, a share of the patch's vessels run against
+  V4.1's own direction (16 % of the vessels under 20 µm and 32 % of the 40–80 µm vessels for patient 564).
+- **Assumptions behind the light.** The light law was fitted at one geometry (lamp at 45°, camera on the normal); an
+  oblique camera has a median error of 6 % of peak. Its slabs combine multiplicatively, which was not tested for
+  overlapping vessels at different depths.
+- **Assumptions behind the optics.** The projection is assumed telecentric, and the depth of field's slope is only
+  bounded from below.
+
 ## References
 
 Each DOI was checked against PubMed, Crossref or DataCite (title, authors, year). Most numbers were read from the
@@ -853,6 +1072,7 @@ separation parameters of PriesSecomb2005 as reproduced by later network studies.
 - [AshtonSmith1953] Ashton N, Smith R. Anatomical study of Schlemm's canal and aqueous veins by means of neoprene casts. III. Arterial relations of Schlemm's canal. Br J Ophthalmol 1953;37:577-586. doi:10.1136/bjo.37.10.577.
 - [Atchison2005] Atchison DA, Pritchard N, Schmid KL, et al. Shape of the retinal surface in emmetropia and myopia. Invest Ophthalmol Vis Sci 2005;46:2698-2707. doi:10.1167/iovs.04-1506.
 - [Baloh1975] Baloh RW, Sills AW, Kumley WE, Honrubia V. Quantitative measurement of saccade amplitude, duration, and velocity. Neurology 1975;25:1065-1070. doi:10.1212/wnl.25.11.1065.
+- [Bashkatov2009] Bashkatov AN, Genina EA, Kochubey VI, Kamenskikh TG, Tuchin VV. Optical clearing of human eye sclera. Proc SPIE 2009;7163:71631R. doi:10.1117/12.812394.
 - [BeckerFuchs1988] Becker W, Fuchs AF. Lid-eye coordination during vertical gaze changes in man and monkey. J Neurophysiol 1988;60:1227-1252. doi:10.1152/jn.1988.60.4.1227.
 - [Bizheva2011] Bizheva K, Hutchings N, Sorbara L, Moayed AA, Simpson T. In vivo volumetric imaging of the human corneo-scleral limbus with spectral domain OCT. Biomed Opt Express 2011;2:1794-1802. doi:10.1364/BOE.2.001794.
 - [Bosschaart2014] Bosschaart N, Edelman GJ, Aalders MC, van Leeuwen TG, Faber DJ. A literature review and novel theoretical approach on the optical properties of whole blood. Lasers Med Sci 2014;29:453-79. doi:10.1007/s10103-013-1446-7.

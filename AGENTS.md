@@ -10,6 +10,11 @@ This file is the project's committed home for project-intrinsic agent knowledge:
 - Whole eye: `synth.eye.Eye(seed)` grows and solves every level of detail as one network (~2-3 min, 0.4 GB); pickle
   it for repeated renders, and use `Eye(seed, fine_region=...)` for a small sector in tests. Views, the browser page
   (`synth.eyeview`), seeded patients at the slit lamp (`synth.gaze`) and mapping (`synth.mapping`) all build on it.
+- Slit lamp and V4.1 twin: `synth.lamp.State` (JSON, docs/slit_lamp_state.md) is the one camera every view reads;
+  `synth.twin` is the V4.1 generator (pruned to what its patients run: a call into a removed helper means it ran
+  only on an untested path) and `synth.oneeye` records a V4.1 patient on its whole eye with 3D truth
+  (docs §13). Its light law's parameters and the mu_scale calibration live in `synth/oneeye/light_params.json`.
+  `python -m pytest synth/tests/test_oneeye.py` runs on the CPU (~1 min); torch picks the GPU when there is one.
 - Session vessel map: `python -m limbusmap SESSION_DIR` (limbusmap/README.md) runs each burst step by step in
   subprocesses under memory caps (`limbusmap/burst.py`) and imports `notebooks/foundation.py` headless with three
   textual edits (`limbusmap/foundation_headless.py`): renaming `SHOW_PREVIEWS`, `SHOW_ANNOTATION` or `workers` there

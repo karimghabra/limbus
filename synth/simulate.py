@@ -169,7 +169,7 @@ def simulate(scene: Scene, n_frames=120, warm_up_s=0.6, record_cells=True, recor
 
 
 def render_network(scene: Scene, net, flow, motion, n_frames=120, warm_up_s=0.6, record_cells=True, record_masks=True,
-                   progress=None, timings=None, tubes=None, occluder=None, time_offset=0.0) -> Result:
+                   progress=None, timings=None, tubes=None, occluder=None, time_offset=0.0, view=None) -> Result:
     """Run the red cells of a given network and flow and render n_frames of it.
 
     motion: the camera's motion over the burst (camera.Motion); the network must reach as far as it shows
@@ -178,7 +178,8 @@ def render_network(scene: Scene, net, flow, motion, n_frames=120, warm_up_s=0.6,
     tubes: draw every vessel as a tube carrying its mean red-cell density instead of discrete cells (no flicker,
     no cell transport, far cheaper); by default when the magnification is low (Optics.tube_um_per_px or coarser).
     occluder: callable(frame index, renderer) -> (mask, irradiance) that covers part of each frame (the lids).
-    time_offset: the time (s) of the first frame, for the phase of the cardiac cycle."""
+    time_offset: the time (s) of the first frame, for the phase of the cardiac cycle.
+    view: the lamp's true camera (synth.lamp.FieldView) in place of the straight-down view of the field's centre."""
     timings = dict(timings or {})
     if tubes is None:
         tubes = scene.anatomy.um_per_px >= scene.optics.tube_um_per_px
@@ -195,7 +196,7 @@ def render_network(scene: Scene, net, flow, motion, n_frames=120, warm_up_s=0.6,
         red_cells.warm_up(warm_up_s, dt)
         red_cells.t = time_offset
     timings["cells warm-up"] = time.perf_counter() - start
-    renderer = camera.Renderer(scene, net, rng, motion)
+    renderer = camera.Renderer(scene, net, rng, motion, view=view)
     scale = camera.background_scale(scene)
     period = 1.0 / scene.optics.fps
     frames = np.empty((n_frames, scene.height_px, scene.width_px), np.uint16)

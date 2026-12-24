@@ -85,11 +85,17 @@ def export(eye, harmonics=4):
     return data
 
 
-def write_viewer(eye, path, inline_three=None, title=None):
+def write_viewer(eye, path, inline_three=None, title=None, state=None):
     """Write the page for an eye. inline_three: a folder holding three.module.min.js and OrbitControls.js (r160) to
-    embed, for a page that needs no network."""
+    embed, for a page that needs no network. state: a slit lamp state (synth.lamp.State, or the path of its JSON):
+    the page opens where its camera stands, with the image's up, shows the field's outline on the globe and the
+    globe's nearest point, and keeps the view as a preset."""
     template = (Path(__file__).with_name("eyeview.html")).read_text()
     data = export(eye)
+    if state is not None:
+        from . import lamp
+        st = state if isinstance(state, lamp.State) else lamp.State.load(state)
+        data["lamp"] = lamp.eye_view(st, eye.globe.R)
     if inline_three:
         folder = Path(inline_three)
         modules = {"three": folder / "three.module.min.js", "three/OrbitControls.js": folder / "OrbitControls.js"}
