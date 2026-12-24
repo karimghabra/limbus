@@ -277,13 +277,16 @@ def test_oblique_field_sees_the_globe_from_one_side(recorded):
     assert m0["incidence_deg"] < 0.01 and 8.0 <= m1["incidence_deg"] <= 12.0
     # straight on the nearest point is the field's centre; obliquely it lies beyond an edge of the field
     assert np.allclose(m0["nearest_point_px"], [80.0, 32.0], atol=0.5)
-    ny = m1["nearest_point_px"][1]
-    assert ny < 0 or ny > 64
+    # the plan moves the joystick left, right, up or down: the nearest point leaves the field along that axis
+    jx, jy = m1["state"]["joystick_mm"]
+    ax = 0 if abs(jx) > abs(jy) else 1
+    n = m1["nearest_point_px"][ax]
+    assert n < 0 or n > (160, 64)[ax]
     # the surface's axial distance changes across the oblique field (focus follows the true distance)
     from synth.oneeye.truth3d import Truth3D
     f = Truth3D(str(out / "burst_oblique_truth3d")).frame(0)
     sel = f["in_frame"] & (f["depth_um"] < 120)
-    slope = np.polyfit(f["px"][sel, 1], f["Z"][sel], 1)[0] / L.State(sensor_px=(160, 64)).um_per_px
+    slope = np.polyfit(f["px"][sel, ax], f["Z"][sel], 1)[0] / L.State(sensor_px=(160, 64)).um_per_px
     assert abs(abs(slope) - math.tan(math.radians(m1["incidence_deg"]))) < 0.08
     # the same vessels are seen in both fields
     seen0 = set(np.unique(z0["patient_edge"]))
