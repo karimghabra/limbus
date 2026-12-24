@@ -54,6 +54,50 @@ def test_light_parameters_carry_their_provenance_and_calibration():
     assert LM.Light().vessels == "mc" and LM.Light().in_pass
 
 
+# ----------------------------------------------------------------------------------- the patch's cut (numpy only)
+
+def _crossing_network():
+    """Two arterioles from the left of the box (0..1000, 0..400 µm) to one node right of it: each crosses the box
+    from outside to outside, and they meet only off the box."""
+    from scipy.interpolate import make_interp_spline
+    from synth import network as snet
+    from synth.twin import hsnet
+    nodes = np.array([[-500.0, 100.0, 0.0], [-500.0, 300.0, 0.0], [1500.0, 200.0, 0.0]])
+    edges, E = [], []
+    for u in (0, 1):
+        p0, p1 = nodes[u], nodes[2]
+        n = 60
+        t = np.linspace(0.0, 1.0, n)
+        pts = p0 + (p1 - p0) * t[:, None]
+        s = t * float(np.linalg.norm(p1 - p0))
+        B = make_interp_spline(s, np.c_[pts, np.full(n, 20.0)], k=3)
+        edges.append(snet.Edge(u=u, v=2, points=pts, diameter=20.0, kind="arteriole", layer="conjunctival"))
+        E.append(dict(u=u, v=2, spline=B, geom=hsnet.geometry(B), s=s, d=np.full(n, 20.0)))
+    net = snet.Network(nodes, edges, {0: "arterial", 1: "arterial", 2: "venous"}, (-600.0, 1600.0, 0.0, 400.0),
+                       (0.0, 1000.0, 0.0, 400.0), {})
+    return net, E
+
+
+def test_crop_gives_a_stretch_across_the_box_its_own_boundary_ends():
+    """An edge that enters and leaves the box keeps its stretch inside with a new boundary node at each end: two such
+    stretches that met only off the box share no node, so no flow can pass between them."""
+    from synth.oneeye.patch import crop_network
+    net, E = _crossing_network()
+    box = (0.0, 1000.0, 0.0, 400.0)
+    out, newE, kept = crop_network(net, None, E, box)
+    assert list(kept) == [0, 1] and len(out.edges) == 2
+    ends = []
+    for e, ei in zip(out.edges, newE):
+        assert (ei["u"], ei["v"]) == (e.u, e.v)
+        for n_, p in ((e.u, e.points[0]), (e.v, e.points[-1])):
+            assert out.boundary.get(n_) == "arterial"
+            assert np.allclose(out.nodes[n_], p)
+            assert box[0] <= p[0] <= box[1] and box[2] <= p[1] <= box[3]
+        ends.append({e.u, e.v})
+    assert not ends[0] & ends[1]
+    assert len(out.nodes) == 4
+
+
 # ----------------------------------------------------------------------------------- a recording end to end
 
 @pytest.fixture(scope="module")
@@ -85,6 +129,25 @@ def test_patch_lies_on_the_globe_with_the_eyes_pressures(small):
     assert scale > 0
 
 
+def _steps_and_fields_on_patch(oe, plan, step_deg):
+    """The plan's steps (each along one axis, step_deg or step_deg halved), after checking that every field's outline
+    (the rays through the sensor's edge, where they meet the globe) lies on the patch."""
+    steps = []
+    for (_, a, _), (_, b, _) in zip(plan[:-2], plan[1:-1]):
+        dh, dv = b.gaze_deg[0] - a.gaze_deg[0], b.gaze_deg[1] - a.gaze_deg[1]
+        assert min(abs(dh), abs(dv)) < 1e-9
+        steps.append(max(abs(dh), abs(dv)))
+    assert all(min(abs(s - step_deg * 0.5 ** k) for k in range(6)) < 1e-6 for s in steps), steps
+    x0, x1, y0, y1 = oe.box
+    for name, st, _ in plan:
+        outline = np.asarray(L.eye_view(st, oe.eye.R)["outline"]) * 1000.0
+        assert len(outline) == 4 * 24, name
+        xy = oe.frame.to_patch(outline)[:, :2]
+        assert (xy[:, 0] >= x0 - 1).all() and (xy[:, 0] <= x1 + 1).all(), name
+        assert (xy[:, 1] >= y0 - 1).all() and (xy[:, 1] <= y1 + 1).all(), name
+    return steps
+
+
 def test_fixation_plan_straight_steps_and_one_oblique(small):
     from synth.oneeye import fixations
     oe = small[0]
@@ -96,9 +159,10 @@ def test_fixation_plan_straight_steps_and_one_oblique(small):
     R = oe.eye.R
     st0 = plan[0][1]
     assert fixations.incidence_deg(st0, R) < 0.01
-    for (_, a, _), (_, b, _) in zip(plan[:-2], plan[1:-1]):
-        step = np.hypot(b.gaze_deg[0] - a.gaze_deg[0], b.gaze_deg[1] - a.gaze_deg[1])
-        assert abs(step - 4.0) < 1e-6
+    _steps_and_fields_on_patch(oe, plan, 4.0)
+    # a 20° step moves the field about 4.3 mm, more than the patch's width and height: every step is halved to fit
+    big = fixations.plan(oe, n_steps=3, step_deg=20.0, base=base)
+    assert max(_steps_and_fields_on_patch(oe, big, 20.0)) < 20.0
     ob = plan[-1][1]
     assert 8.0 <= fixations.incidence_deg(ob, R) <= 12.0
     # the oblique field looks at the straight field's tissue
@@ -162,6 +226,31 @@ def test_legacy_truth_has_what_the_trackers_data_preparation_reads(recorded):
         assert np.median(od[iy, ix]) > 3 * max(np.median(od), 1e-3)
 
 
+def test_legacy_camera_interpolates_the_frames_it_does_not_fit(recorded, tmp_path):
+    """Fitting every second frame: the fitted frames keep their fit, the others lie between their fitted neighbours
+    in time (or take the nearest beyond the last one), never the identity's zeros of a frame that did not move."""
+    from synth.oneeye import truth3d
+    _, out, _, _ = recorded
+    src = str(out / "burst_straight_truth3d")
+    full, half = tmp_path / "full", tmp_path / "half"
+    full.mkdir(); half.mkdir()
+    truth3d.write_legacy(src, str(full))
+    truth3d.write_legacy(src, str(half), every=2)
+    a, b = np.load(full / "camera.npz"), np.load(half / "camera.npz")
+    NF = len(a["dx_px"])
+    assert NF >= 3 and a["measured"].all()
+    assert list(b["measured"]) == [k % 2 == 0 for k in range(NF)]
+    for key in ("dx_px", "dy_px", "rotation_rad"):
+        x, y = a[key], b[key]
+        assert np.isfinite(y).all()
+        assert np.allclose(y[::2], x[::2])
+        for k in range(1, NF, 2):
+            lo, hi = (y[k - 1], y[k + 1]) if k + 1 < NF else (y[k - 1], y[k - 1])
+            assert min(lo, hi) - 1e-12 <= y[k] <= max(lo, hi) + 1e-12, (key, k)
+    assert np.isnan(b["resid_rms_px"][1::2]).all()
+    assert (np.abs(a["dx_px"][1:]) + np.abs(a["dy_px"][1:]) > 0).any()
+
+
 def test_oblique_field_sees_the_globe_from_one_side(recorded):
     oe, out, metas, plan = recorded
     z0 = np.load(out / "burst_straight_truth3d" / "truth3d.npz")
@@ -190,8 +279,13 @@ def test_old_light_law_stays_selectable(recorded):
     oe, out, _, plan = recorded
     st, s = plan["straight"]
     m = record(oe, Fixation(state=st, seconds=0.02, session=s), str(out), "burst_v41", light=LM.Light(vessels="v41"), device="cpu",
-               write_truth=False, log=lambda *a: None)
+               legacy=False, log=lambda *a: None)
     assert m["light"]["vessels"] == "v41" and m["frames"] == 2
-    a = np.load(out / "burst_straight_truth3d" / "clean0.npy")
-    assert a.shape == (64, 160)
     assert os.path.exists(out / "burst_v41" / "frame_000001.tif")
+    # the same field, session and frame-0 pose as the straight burst: only the vessels' light law differs
+    od = lambda c: -np.log(np.clip(c / float(np.median(c)), 1e-3, None))
+    mc = np.load(out / "burst_straight_truth3d" / "clean0.npy")
+    v41 = np.load(out / "burst_v41_truth3d" / "clean0.npy")
+    assert mc.shape == v41.shape == (64, 160)
+    assert od(mc).max() > 0.02 and od(v41).max() > 0.02
+    assert np.abs(od(v41) - od(mc)).max() > 0.01

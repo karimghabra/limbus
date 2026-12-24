@@ -39,7 +39,7 @@ Each frame is right-handed with +y up. Lengths in the state are in mm and angles
 
 | field | unit | meaning |
 |---|---|---|
-| `schema` | | `"limbus-slitlamp-state/1"`; another schema, or an unknown field, is refused |
+| `schema` | | `"limbus-slitlamp-state/2"`; another schema, or an unknown field, is refused (`/1` also had the slit's size, rotation, brightness, diffuser and ambient light, which nothing rendered) |
 | `seed` | | the synthetic patient: its whole eye (`synth.gaze.patient(seed)`) and its V4.1 patch |
 | `gaze_deg` | deg (h, v) | where the eye looks, from the primary position by Listing's law. h + temporal, v + up |
 | `torsion_deg` | deg | an extra roll about the line of sight on top of Listing's law, + counter-clockwise as the microscope sees it |
@@ -54,11 +54,6 @@ Each frame is right-handed with +y up. Lengths in the state are in mm and angles
 | `projection` | | `"telecentric"` (assumed) or `"perspective"` (centre at C) |
 | `image_roll_deg` | deg | the camera turned about its axis, + clockwise in the image |
 | `light_yaw_deg`, `light_pitch_deg` | deg | where the light arm's housing stands, by the same convention as the microscope (default 30° nasal). The beam pivots about the microscope's focal point, as on a slit lamp |
-| `beam_width_mm`, `beam_height_mm` | mm | the slit's width (across) and height (along), measured across the beam |
-| `beam_rotation_deg` | deg | the slit turned about the beam (0: the slit's height is vertical) |
-| `beam_brightness` | relative | 1 is the recordings' exposure level where the axis meets the tissue |
-| `diffuser` | bool | true: diffuse illumination, as in the recordings; the slit's footprint is ignored |
-| `ambient` | share | light outside the slit, as a share of the beam's |
 
 The fixed choices behind these fields:
 - **No refocusing.** Neither the joystick nor the head offset refocuses. Moving the joystick sideways leaves the focal
@@ -70,9 +65,10 @@ The fixed choices behind these fields:
   for example, the top of the field is nearest.
 - **A flat focal surface.** The focal surface is a plane perpendicular to the axis; field curvature is not modelled.
 - **What the light arm does in the renderers.** It sets only the direction of the light's way in. In
-  `synth.oneeye.light`, the halo of a vessel's shadow on the light's way in moves along the beam. The beam's footprint,
-  the slit's section, shadows and glare are not rendered. `solve` and `preview` shade the field by the beam's
-  footprint and Lambert's cosine, for orientation only.
+  `synth.oneeye.light`, the halo of a vessel's shadow on the light's way in moves along the beam. The illumination is
+  taken as diffuse and even, as in the recordings (glare kept low by the lamp's arrangement and polarizers): the
+  beam's footprint, the slit's section, shadows and glare are not modelled, and `solve` and `preview` do not shade by
+  the beam.
 
 ## What comes out (`synth.lamp.solve` → JSON, schema `"limbus-slitlamp-solution/1"`)
 
@@ -83,14 +79,14 @@ The fixed choices behind these fields:
 | `axis_hit` | where the axis meets the globe: lab and eye mm, pixel, `incidence_deg`, the focal plane's depth below the surface there (along the normal and along the axis) |
 | `nearest_point` | the globe's nearest point to the camera (telecentric: the point whose normal points at the camera). Lab and eye mm, pixel (it can lie outside the sensor), `in_field`, how far it lies in front of the focal plane |
 | `focal_surface` | the focal plane (point and normal), and the circle where it cuts the globe. On that circle the surface is in focus |
-| `maps` | on a 16 px grid: the surface's defocus (µm; + behind the focal plane), the incidence, the light, and whether each ray hits the globe. A vessel at depth z adds z / cos(incidence) of defocus |
+| `maps` | on a 16 px grid: the surface's defocus (µm; + behind the focal plane), the incidence, and whether each ray hits the globe. A vessel at depth z adds z / cos(incidence) of defocus |
 | `field_summary` | the range of surface defocus, the share of the field nearer than its centre, and the share of rays that miss the globe |
-| `beam` | the pivot, the beam's direction, the slit's axes |
+| `beam` | the pivot (the microscope's focal point) and the beam's direction (lamp to eye, lab) |
 | `lids_mm` | the lid margins' heights at the fissure's middle (when the lids are given) |
 
 `synth.lamp.preview(state, Scene.from_eye(eye))` draws a quick frame of the sensor at half scale. It shows every
-vessel centreline at its calibre and blur (depth of field along the axis plus the tissue's scatter), the beam's light
-and the lids. It is not the renderer: it has no red cells, texture, noise or motion smear. A frame takes about a second
+vessel centreline at its calibre and blur (depth of field along the axis plus the tissue's scatter), and
+the lids. It is not the renderer: it has no red cells, texture, noise or motion smear. A frame takes about a second
 on the processor.
 
 ## Example

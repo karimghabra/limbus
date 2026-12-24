@@ -167,6 +167,8 @@ def test_state_round_trip_and_same_view(tmp_path):
         L.State.from_dict(dict(st.to_dict(), wobble=1))
     with pytest.raises(ValueError):
         L.State.from_dict(dict(st.to_dict(), schema="limbus-slitlamp-state/0"))
+    with pytest.raises(ValueError):
+        L.State.from_dict(dict(st.to_dict(), schema="limbus-slitlamp-state/1", beam_width_mm=8.0, diffuser=True))
 
 
 def _scene():

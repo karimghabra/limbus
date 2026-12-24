@@ -4,7 +4,7 @@
     st = State(seed=7, gaze_deg=(-35, 0), lamp_yaw_deg=30)  # or State.load("state.json")
     st = autofocus(st, depth_um=150)                       # the operator's focus: 150 µm below the surface on the axis
     out = solve(st)                                        # camera pose, nearest point, focal surface, defocus map, beam
-    img = preview(st, Scene.from_eye(synth.gaze.patient(7)))   # a quick frame on the CPU: vessels, blur, beam, lids
+    img = preview(st, Scene.from_eye(synth.gaze.patient(7)))   # a quick frame on the CPU: vessels, blur, lids
     st.save("state.json")                                  # the same file gives the same view, bit for bit
 
     python -m synth.lamp STATE.json OUT_PREFIX             # OUT_PREFIX.json (solve) and OUT_PREFIX.png (preview)
@@ -44,7 +44,7 @@ import numpy as np
 
 from .anatomy import Instrument
 
-SCHEMA = "limbus-slitlamp-state/1"
+SCHEMA = "limbus-slitlamp-state/2"
 SOLUTION_SCHEMA = "limbus-slitlamp-solution/1"
 
 
@@ -352,12 +352,6 @@ class State:
     # the light arm: it pivots about the microscope's focal point
     light_yaw_deg: float = -30.0                     # where the lamp housing stands: + temporal
     light_pitch_deg: float = 0.0                     # + above
-    beam_width_mm: float = 8.0                       # across the slit
-    beam_height_mm: float = 8.0                      # along the slit
-    beam_rotation_deg: float = 0.0                   # the slit turned about the beam; 0: its height vertical
-    beam_brightness: float = 1.0                     # 1: the recordings' exposure level where the axis meets the tissue
-    diffuser: bool = True                            # diffuse light (as recorded): the slit's footprint is ignored
-    ambient: float = 0.03                            # light outside the beam, as a share of the beam's
 
     def to_dict(self):
         d = dataclasses.asdict(self)
@@ -478,31 +472,9 @@ def project_lab(p: Pose, um, W, H, S):
     return np.stack([X / um + W / 2.0, Y / um + H / 2.0], 1), Z
 
 
-def beam_axes(st: State):
-    """The beam's direction (lamp to eye) and the slit's across (w) and along (v) directions, lab."""
-    b = -direction_of(st.light_yaw_deg, st.light_pitch_deg)
-    w = np.cross(b, [0.0, 1.0, 0.0])
-    w /= np.linalg.norm(w)
-    v = np.cross(w, b)
-    q = math.radians(st.beam_rotation_deg)
-    return b, math.cos(q) * w + math.sin(q) * v, -math.sin(q) * w + math.cos(q) * v
-
-
-def beam_light(st: State, p: Pose, S, n):
-    """Relative light at lab surface points S with outward normals n: Lambert's cosine against the beam times the
-    slit's footprint (soft edges, 40 µm; ignored behind a diffuser), 1 x brightness at the beam's centre on a
-    surface facing it. Returns (light, beam direction, across, along, pivot)."""
-    b, w, v = beam_axes(st)
-    P = p.C + p.a * p.Zf                                              # the pivot: the microscope's focal point
-    lam = np.clip(-(np.asarray(n) @ b), 0.0, 1.0)
-    if st.diffuser:
-        inside = np.ones(len(S))
-    else:
-        soft = 40.0
-        sx = np.abs((S - P) @ w) - 500.0 * st.beam_width_mm
-        sy = np.abs((S - P) @ v) - 500.0 * st.beam_height_mm
-        inside = 1.0 / (1.0 + np.exp(np.clip(sx / soft, -50, 50))) / (1.0 + np.exp(np.clip(sy / soft, -50, 50)))
-    return st.beam_brightness * lam * (st.ambient + (1.0 - st.ambient) * inside), b, w, v, P
+def beam_direction(st: State):
+    """The beam's direction (lamp to eye), lab."""
+    return -direction_of(st.light_yaw_deg, st.light_pitch_deg)
 
 
 def lid_margins(v_deg, radius_um, upper_lid_mm, lower_lid_mm, closing=0.0, gain_down=1.0, gain_up=0.8, lower_gain=0.3):
@@ -527,8 +499,8 @@ def lid_depth_um(x_mm, y_mm, upper_mm, lower_mm, half_width_mm):
 
 def solve(st: State, R=None, grid_px=16, lids=None):
     """What the state gives, JSON-ready: the camera, the eye, where the axis meets the tissue, the globe's nearest
-    point to the camera, the focal surface and coarse maps of the surface's defocus, incidence and light over the
-    sensor. lids: (upper_lid_mm, lower_lid_mm) at primary gaze, to add the lid margins at this gaze."""
+    point to the camera, the focal surface, the beam's direction and coarse maps of the surface's defocus and
+    incidence over the sensor. lids: (upper_lid_mm, lower_lid_mm) at primary gaze, to add the lid margins at this gaze."""
     R = radius_um(st.seed) if R is None else float(R)
     p = pose(st, R)
     um, (W, H) = st.um_per_px, st.sensor_px
@@ -574,16 +546,13 @@ def solve(st: State, R=None, grid_px=16, lids=None):
     yy, xx = np.meshgrid(ys, xs, indexing="ij")
     sf = Camera(um, W, H).surface_at_pixels(np.c_[xx.ravel(), yy.ravel()], p, R)
     ok = sf["hit"]
-    nrm = (sf["S"] - p.h) / R
     D = sf["Z"] - p.Zf
     D[~ok] = np.nan
-    light, b, w, v, Pv = beam_light(st, p, sf["S"], nrm)
-    light[~ok] = 0
     shp = yy.shape
     out["maps"] = dict(grid_px=grid_px, rows=len(ys), cols=len(xs),
                        surface_defocus_um=np.round(D.reshape(shp), 2).tolist(),
                        incidence_deg=np.round(np.degrees(np.arccos(np.clip(sf["cos_i"], 0, 1))).reshape(shp), 3).tolist(),
-                       light=np.round(light.reshape(shp), 4).tolist(), hit=ok.reshape(shp).astype(int).tolist(),
+                       hit=ok.reshape(shp).astype(int).tolist(),
                        note="surface_defocus_um: the globe's surface along the pixel's ray minus the focal plane (+ behind "
                             "it); a vessel at depth z below the surface adds z / cos(incidence)")
     Dv = D[ok]
@@ -592,7 +561,7 @@ def solve(st: State, R=None, grid_px=16, lids=None):
                                 surface_defocus_um_max=float(np.nanmax(Dv)) if len(Dv) else None,
                                 share_nearer_than_centre=float(np.mean(Dv < centre)) if len(Dv) else None,
                                 globe_missed_share=float(1 - ok.mean()))
-    out["beam"] = dict(pivot_mm=L(Pv / 1000), direction=L(b), across_slit=L(w), along_slit=L(v), diffuser=st.diffuser)
+    out["beam"] = dict(pivot_mm=L(P0 / 1000), direction=L(beam_direction(st)))
     if lids is not None:
         out["lids_mm"] = dict(zip(("upper", "lower"), lid_margins(st.gaze_deg[1], R, *lids)))
     return out
@@ -657,10 +626,10 @@ class Scene:
 
 
 def preview(st: State, scene: Scene, scale=0.5, optics=None):
-    """A quick frame (uint8, H x W at `scale`): the sclera lit by the beam, every vessel centreline drawn at its
+    """A quick frame (uint8, H x W at `scale`): the sclera, every vessel centreline drawn at its
     calibre with its blur (depth of field along the axis from the true distance to the focal plane, plus the
     tissue's scatter) and the lids. Not the renderer: no red cells, texture, noise or smear; it shows where things
-    are, how sharp and how lit. optics: dict(defocus_um_per_um, scatter_um_at_500, scatter_power, psf_px); by
+    are and how sharp. optics: dict(defocus_um_per_um, scatter_um_at_500, scatter_power, psf_px); by
     default the one-eye renderer's (synth.anatomy.OneEyeOptics)."""
     import cv2
     from .anatomy import OneEyeOptics
@@ -674,9 +643,7 @@ def preview(st: State, scene: Scene, scale=0.5, optics=None):
     yy, xx = np.meshgrid((np.arange(h) + 0.5) / scale, (np.arange(w) + 0.5) / scale, indexing="ij")
     sf = Camera(um, W, H).surface_at_pixels(np.c_[xx.ravel(), yy.ravel()], p, R)
     ok = sf["hit"]
-    nrm = (sf["S"] - p.h) / R
-    light, *_ = beam_light(st, p, sf["S"], nrm)
-    light = np.where(ok, light, 0.0).reshape(h, w)
+    light = ok.astype(float).reshape(h, w)
     ci_map = np.clip(sf["cos_i"], 0.05, 1).reshape(h, w)
     # vessels: each polyline segment projected, its blur level from its defocus and its scatter
     P = scene.points @ p.G.T + p.h

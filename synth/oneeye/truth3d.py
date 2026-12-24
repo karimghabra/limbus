@@ -281,7 +281,10 @@ def write_legacy(d, out=None, every=1):
     is seen at R(rotation) (p - c) + c + (dx, dy)) and clean.npz (od_clean of frame 0's noise-free vessel image).
     Approximate: the per-frame map is a similarity, so the parallax of depth and the change of foreshortening within
     the recording are left out; camera.npz carries their size per frame (resid_rms_px, resid_max_px, and by depth).
-    od_own, blur and overlap labels of V4.1's truth are not recomputed (visible = in frame 0's field)."""
+    Only every `every`-th frame with at least 50 shared samples is fitted (camera.npz's `measured`); the others take
+    dx, dy and rotation interpolated linearly in time between fitted frames (the nearest fitted frame beyond the
+    ends) and NaN residuals. od_own (from frame 0's noise-free image), overlap_above/below and visible are computed
+    by _overlap_labels; V4.1's blur labels are not."""
     out = out or d
     T = Truth3D(d)
     z = T.z
@@ -289,7 +292,8 @@ def write_legacy(d, out=None, every=1):
     W, H = T.W, T.H
     c = np.array([W / 2.0, H / 2.0])
     NF = len(z["G"])
-    dx = np.zeros(NF); dy = np.zeros(NF); rot = np.zeros(NF); rms = np.zeros(NF); mx = np.zeros(NF); deep = np.zeros(NF); shallow = np.zeros(NF)
+    dx = np.zeros(NF); dy = np.zeros(NF); rot = np.zeros(NF); measured = np.zeros(NF, bool)
+    rms, mx, deep, shallow = (np.full(NF, np.nan) for _ in range(4))
     sel0 = f0["in_frame"]
     dep = z["xyz_patch"][:, 2]
     for k in range(0, NF, every):
@@ -304,13 +308,19 @@ def write_legacy(d, out=None, every=1):
         t = (Q - pred).mean(0)
         res = np.linalg.norm(pred + t - Q, axis=1)
         dx[k], dy[k], rot[k] = t[0], t[1], th
+        measured[k] = True
         rms[k], mx[k] = float(np.sqrt((res ** 2).mean())), float(res.max())
         deep[k] = float(np.median(res[dep[s] > 250])) if (dep[s] > 250).any() else np.nan
         shallow[k] = float(np.median(res[dep[s] < 120])) if (dep[s] < 120).any() else np.nan
-    np.savez(f"{out}/camera.npz", dx_px=dx, dy_px=dy, rotation_rad=rot, resid_rms_px=rms, resid_max_px=mx,
+    if measured.any():
+        kk, km = np.flatnonzero(~measured), np.flatnonzero(measured)
+        for arr in (dx, dy, rot):
+            arr[kk] = np.interp(kk, km, arr[km])
+    np.savez(f"{out}/camera.npz", dx_px=dx, dy_px=dy, rotation_rad=rot, measured=measured, resid_rms_px=rms, resid_max_px=mx,
              resid_median_deep_px=deep, resid_median_shallow_px=shallow,
              convention="reference pixel p (frame 0's exact image) is seen in frame k at about R(rotation_k) (p - c) + c + (dx_k, dy_k), "
-                        "c = (W/2, H/2); the exact per-frame image is truth3d.Truth3D.frame(k); resid_* give the similarity's error per frame")
+                        "c = (W/2, H/2); the exact per-frame image is truth3d.Truth3D.frame(k); resid_* give the similarity's error per frame; "
+                        "frames not measured are interpolated in time (resid_* NaN)")
     edges = []
     for i in range(len(z["start"]) - 1):
         a, b = z["start"][i], z["start"][i + 1]
@@ -335,7 +345,8 @@ def write_legacy(d, out=None, every=1):
         bg = float(np.median(cl))
         np.savez_compressed(f"{out}/clean.npz", od_clean=-np.log(np.clip(cl / bg, 1e-3, None)).astype(np.float32), clean=cl,
                             note="frame 0's noise-free vessel transmission (no texture, no light fall-off)")
-    return dict(resid_rms_px_median=float(np.median(rms[rms > 0])) if (rms > 0).any() else 0.0, resid_max_px=float(mx.max()),
+    return dict(resid_rms_px_median=float(np.median(rms[rms > 0])) if (rms > 0).any() else 0.0,
+                resid_max_px=float(mx[measured].max()) if measured.any() else float("nan"),
                 resid_deep_median_px=_nanmedian(deep), resid_shallow_median_px=_nanmedian(shallow))
 
 

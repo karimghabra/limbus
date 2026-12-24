@@ -936,11 +936,14 @@ tracker's data preparation reads. Its per-frame map is a similarity, so its resi
 
 **Fixations** (`fixations.plan`). Each patient gets a seeded plan:
 - one straight-on field (the axis through the eye's centre) on a random point of the patch;
-- small gaze steps of 4° from it (about 0.86 mm, a third of the field's height);
+- small gaze steps of 4° from it (about 0.86 mm, a third of the field's height), each in a random one of four
+  directions that keeps the field on the patch; when none does, the step is halved (down to 4°/32). The step taken
+  is the change of gaze between the states;
 - one oblique field of 8–12°: the microscope moved across its axis by R sin(angle), the gaze bringing the straight
   field's tissue back under the axis.
 
-Every field is focused 150 µm below the surface on the axis and keeps clear of the lids.
+Every field lies wholly on the patch (the sensor's corners and edge middles, ray-cast to the globe, inside the
+patch's box), is focused 150 µm below the surface on the axis, and keeps clear of the lids.
 
 ### 13.4 How a vessel darkens the image (`synth.oneeye.light`)
 
@@ -1047,7 +1050,7 @@ few frames on the processor in about a minute. It is skipped when torch is not i
 - **Thin vessels are too faint.** Contrast in the 7–29 µm bins is about half the recordings' (table above), under
   either light law and at any μ-scale. Suspects are the patch's anatomy (many thin vessels carry few cells), focus and
   depth of field.
-- **One realistic patch.** It covers 11.5 × 7.1 mm. Fields must stay on it (`fixations.plan` keeps them there).
+- **One realistic patch.** It covers 11.5 × 7.1 mm. Fields must stay on it (`fixations.plan` keeps every field wholly on it).
   Elsewhere the eye's own coarser vessels are not drawn by this renderer.
 - **The direction of flow can change.** Under the eye's pressures, a share of the patch's vessels run against
   V4.1's own direction (16 % of the vessels under 20 µm and 32 % of the 40–80 µm vessels for patient 564).

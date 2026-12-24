@@ -472,14 +472,31 @@ def test_lumped_beds_are_not_drawn(eye):
 
 
 def test_viewer_page_takes_a_slit_lamp_state(eye, tmp_path):
+    """The page embeds where the state's camera stands. With the microscope 2 mm low (joystick (0, -2)) and a
+    telecentric camera: the axis meets the globe 2 mm below the eye's centre across the axis, the globe's nearest
+    point is where the normal points back along the axis (R mm against it), and the field's outline on the globe
+    spans the sensor (1920 x 632 px at 3.26 µm/px) across the axis. Without a state the page has no lamp."""
     from synth import lamp as L
     from synth.eyeview import write_viewer
+    page = lambda html: json.loads(html.split('<script type="application/json" id="eyedata">', 1)[1].split("</script>", 1)[0])
     st = L.State(gaze_deg=(-35.0, 0.0), joystick_mm=(0.0, -2.0))
     st.save(tmp_path / "state.json")
-    html = write_viewer(eye, tmp_path / "eye.html", state=tmp_path / "state.json").read_text()
-    data = json.loads(html.split('<script type="application/json" id="eyedata">', 1)[1].split("</script>", 1)[0])
-    assert data["lamp"] == L.eye_view(st, eye.globe.R)
-    assert "the slit lamp's view" in html
+    lamp = page(write_viewer(eye, tmp_path / "eye.html", state=tmp_path / "state.json").read_text())["lamp"]
+    Rmm = eye.globe.R / 1000.0
+    target, axis, up = (np.array(lamp[k]) for k in ("target", "axis", "up"))
+    assert abs(np.linalg.norm(target) - Rmm) < 1e-6
+    assert abs(np.linalg.norm(axis) - 1) < 1e-9 and abs(np.linalg.norm(up) - 1) < 1e-9 and abs(axis @ up) < 1e-9
+    assert abs(target @ up + 2.0) < 1e-6
+    assert np.allclose(lamp["nearest"], -Rmm * axis, atol=1e-6)
+    assert target @ axis < 0
+    assert lamp["um_per_px"] == pytest.approx(3.26)
+    outline = np.array(lamp["outline"])
+    assert np.allclose(np.linalg.norm(outline, axis=1), Rmm, atol=1e-6)
+    right = np.cross(axis, up)
+    q = outline - target
+    assert np.abs(q @ right).max() == pytest.approx(1920 * 3.26 / 2000, abs=1e-6)
+    assert np.abs(q @ up).max() == pytest.approx(632 * 3.26 / 2000, abs=1e-6)
+    assert "lamp" not in page(write_viewer(eye, tmp_path / "plain.html").read_text())
 
 def test_every_perfused_vessel_flows_at_every_level(eye):
     """Every vessel the network perfuses carries red cells in every view that draws it, at every magnification

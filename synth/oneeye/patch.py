@@ -42,7 +42,8 @@ def v41_patient(seed, cache_dir=None, field=FIELD_PX, log=print):
 
 def crop_network(net, flow, E, box):
     """The patch network cut to the box (x0, x1, y0, y1): edges wholly outside are dropped, an edge crossing the cut
-    is cut there and its new end becomes a boundary node of its side. Returns (net, E, kept edge indices). The spline
+    is cut there and each new end (one, or two for an edge that crosses the box from outside to outside) becomes a
+    boundary node of its side. Returns (net, E, kept edge indices). The spline
     of a cut edge is refitted on its kept stretch (the truth reads E[i]['spline'])."""
     from scipy.interpolate import make_interp_spline
     from .. import network as snet
@@ -72,12 +73,15 @@ def crop_network(net, flow, E, box):
         side = "arterial" if "arter" in e.kind else ("venous" if any(k in e.kind for k in ("vein", "venul")) else None)
         if side is None:                     # a capillary: its side by the direction of its flow is not known here
             side = "venous"
-        nn = len(nodes)
-        nodes.append(pts[-1] if run[0] == 0 else pts[0])
-        u, v = (e.u, nn) if run[0] == 0 else (nn, e.v)
-        if run[0] == 0 and run[-1] == len(x) - 1:
-            u, v = e.u, e.v
-        boundary[nn] = side
+        u, v = e.u, e.v
+        if run[0] != 0:
+            u = len(nodes)
+            nodes.append(pts[0])
+            boundary[u] = side
+        if run[-1] != len(x) - 1:
+            v = len(nodes)
+            nodes.append(pts[-1])
+            boundary[v] = side
         ne = copy.copy(e)
         ne.points = pts
         ne.u, ne.v = u, v

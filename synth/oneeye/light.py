@@ -210,7 +210,7 @@ def light_class(Base, light: Light):
             """The beam's incidence on the tissue under the camera's axis and its direction in the image."""
             if self._geom is None:
                 p0 = self.pose(0.0)
-                b, _, _ = L.beam_axes(rig.state)
+                b = L.beam_direction(rig.state)
                 hit = L.ray_sphere(p0.C[None], p0.a[None], p0.h, rig.R)[0]
                 n = (hit - p0.h) / rig.R
                 theta = math.degrees(math.acos(float(np.clip(-(b @ n), -1, 1))))

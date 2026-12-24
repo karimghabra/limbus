@@ -7,13 +7,15 @@ Every plan has, for the patient's seed:
 - one straight-on field ("straight"): the microscope's axis through the eye's centre (joystick 0), so it meets the
   tissue along the normal; the patient's gaze puts a point of the patch, drawn at random away from its edges, under it;
 - small steps from it ("step1", ...): the patient looks step_deg further in a random one of four directions (left, right,
-  up, down), each step from the last, each field still on the patch (a 4° step moves the field about 0.86 mm, a
-  third of its height: neighbouring fields overlap);
+  up, down), each step from the last (a 4° step moves the field about 0.86 mm, a third of its height: neighbouring
+  fields overlap). A direction that would take the field off the patch is not taken; when none fits, the step is
+  halved (down to step_deg / 32). The step actually taken is the change of gaze_deg from the previous state;
 - one oblique field ("oblique"): the microscope moved across its axis (joystick) by R sin(angle), angle drawn in
   oblique_deg, so its axis meets the tissue at that angle; the gaze puts the straight-on field's tissue back under it.
   The globe's nearest point to the camera then lies off the field's centre, often outside the field.
-Every field is focused focus_um below the surface where the axis meets it (synth.lamp.autofocus), and no field's centre
-lies under a lid. Each fixation has its own session (the random streams of its motion, focus, cells and noise).
+Every field lies wholly on the patch (its corners and the middles of its edges, ray-cast to the globe, inside the
+patch's box), is focused focus_um below the surface where the axis meets it (synth.lamp.autofocus), and has its
+centre clear of the lids. Each fixation has its own session (the random streams of its motion, focus, cells and noise).
 """
 from __future__ import annotations
 
@@ -68,24 +70,31 @@ def _under_lid(oe, st):
     return float(L.lid_depth_um(head[0], head[1], up, lo, lids["fissure_half_width_mm"]))
 
 
-def _on_patch(oe, eye_pt, margin_um):
-    x, y = oe.frame.to_patch(np.asarray(eye_pt)[None])[0][:2]
+def field_on_patch(oe, st, R, margin_um=0.0):
+    """Whether the state's whole field lies on the patch, margin_um inside its box: the sensor's corners and the
+    middles of its edges, ray-cast to the globe."""
+    cam = L.camera(st)
+    W, H = cam.W, cam.H
+    px = np.array([[0, 0], [W / 2, 0], [W, 0], [W, H / 2], [W, H], [W / 2, H], [0, H], [0, H / 2]], float)
+    sf = cam.surface_at_pixels(px, L.pose(st, R), R, patch=oe.frame)
+    if not sf["hit"].all():
+        return False
+    x, y = sf["xy"][:, 0], sf["xy"][:, 1]
     x0, x1, y0, y1 = oe.box
-    return x0 + margin_um <= x <= x1 - margin_um and y0 + margin_um <= y <= y1 - margin_um
+    return bool(np.all((x >= x0 + margin_um) & (x <= x1 - margin_um) & (y >= y0 + margin_um) & (y <= y1 - margin_um)))
 
 
 def plan(oe, n_steps=4, step_deg=4.0, oblique_deg=(8.0, 12.0), lamp_yaw_deg=30.0, light_yaw_deg=-30.0, focus_um=150.0,
-         margin_um=None, session0=21, base: L.State | None = None):
+         margin_um=0.0, session0=21, base: L.State | None = None):
     """The patient's plan: [(name, State, session)], seeded by oe.seed. base: the lamp's state (sensor, magnification,
-    projection, light arm) to start from; margin_um: how far the axis's tissue keeps from the patch's edges (default:
-    half the field's width and height on the patch, so the field stays on it)."""
+    projection, light arm) to start from; margin_um: how far every field keeps inside the patch's edges."""
     R = float(oe.eye.R)
     rng = np.random.default_rng([int(oe.seed), 4404])
     base = base or L.State(seed=int(oe.seed), lamp_yaw_deg=lamp_yaw_deg, light_yaw_deg=light_yaw_deg)
     W, H = base.sensor_px
     um = base.um_per_px
-    m_x = 0.5 * W * um if margin_um is None else margin_um
-    m_y = 0.5 * H * um if margin_um is None else margin_um
+    m_x = 0.5 * W * um + margin_um
+    m_y = 0.5 * H * um + margin_um
     x0, x1, y0, y1 = oe.box
     if x1 - x0 < 2 * m_x or y1 - y0 < 2 * m_y:
         raise ValueError("the patch is smaller than the field")
@@ -94,32 +103,37 @@ def plan(oe, n_steps=4, step_deg=4.0, oblique_deg=(8.0, 12.0), lamp_yaw_deg=30.0
         xy = (rng.uniform(x0 + m_x, x1 - m_x), rng.uniform(y0 + m_y, y1 - m_y))
         target = oe.frame.to_eye(np.array([[xy[0], xy[1], 0.0]]))[0]
         st = gaze_onto(st0, target, R)
-        if _under_lid(oe, st) < -300.0:
+        if _under_lid(oe, st) < -300.0 and field_on_patch(oe, L.autofocus(st, focus_um, R), R, margin_um):
             break
     else:
-        raise ValueError("no straight-on field clear of the lids")
+        raise ValueError("no straight-on field on the patch and clear of the lids")
     out = [("straight", L.autofocus(st, focus_um, R), session0)]
     cur = st
     for k in range(n_steps):
-        for _ in range(50):
-            d = DIRECTIONS[rng.choice(list(DIRECTIONS))]
-            cand = dataclasses.replace(cur, gaze_deg=(cur.gaze_deg[0] + step_deg * d[0], cur.gaze_deg[1] + step_deg * d[1]))
-            e = _hit_eye(cand, R)
-            if e is not None and _on_patch(oe, e, min(m_x, m_y) * 0.5) and _under_lid(oe, cand) < -300.0:
+        cand = None
+        for size in (step_deg * 0.5 ** k for k in range(6)):
+            for name in rng.permutation(list(DIRECTIONS)):
+                d = DIRECTIONS[name]
+                c = dataclasses.replace(cur, gaze_deg=(cur.gaze_deg[0] + size * d[0], cur.gaze_deg[1] + size * d[1]))
+                if _hit_eye(c, R) is not None and _under_lid(oe, c) < -300.0 \
+                        and field_on_patch(oe, L.autofocus(c, focus_um, R), R, margin_um):
+                    cand = c
+                    break
+            if cand is not None:
                 break
-        else:
-            raise ValueError("no step stays on the patch")
+        if cand is None:
+            raise ValueError("no step in any direction keeps the field on the patch")
         cur = cand
         out.append((f"step{k + 1}", L.autofocus(cur, focus_um, R), session0 + 1 + k))
     angle = float(rng.uniform(*oblique_deg))
     j = R * 1e-3 * math.sin(math.radians(angle))
-    for _ in range(20):
-        d = DIRECTIONS[rng.choice(list(DIRECTIONS))]
+    for name in rng.permutation(list(DIRECTIONS)):
+        d = DIRECTIONS[name]
         ob = gaze_onto(dataclasses.replace(st, joystick_mm=(round(j * d[0], 6), round(j * d[1], 6))), target, R)
-        if _under_lid(oe, ob) < -300.0:
+        if _under_lid(oe, ob) < -300.0 and field_on_patch(oe, L.autofocus(ob, focus_um, R), R, margin_um):
             break
     else:
-        raise ValueError("no oblique field clear of the lids")
+        raise ValueError("no oblique field on the patch and clear of the lids")
     out.append(("oblique", L.autofocus(ob, focus_um, R), session0 + 1 + n_steps))
     return out
 
