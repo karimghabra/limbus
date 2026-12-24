@@ -37,6 +37,21 @@ for gaze in plan(lamp, clocks=(60, 120), s_mm=(1.0, 6.0)):
     previous = gaze
 ```
 
+One eye at a slit lamp described by a JSON state (docs/slit_lamp_state.md), the realistic V4.1 patient on it,
+recorded with exact 3D truth (torch: on a graphics card when there is one, else the processor):
+
+```python
+from synth import lamp
+from synth.gaze import patient
+from synth.oneeye import OneEye, fit_scale, Fixation, record, fixations
+st = lamp.autofocus(lamp.State(seed=564, gaze_deg=(-35.0, -4.0), lamp_yaw_deg=30.0, joystick_mm=(0.0, -2.0)), 150.0)
+lamp.solve(st)                                            # where the axis meets the eye, the nearest point, defocus maps
+oe = OneEye(564, patient(564), cache_dir="cache")         # the V4.1 patient (synth.twin) on its whole eye
+fit_scale(oe)
+for name, state, session in fixations.plan(oe):           # straight on, 4° steps, one oblique field
+    record(oe, Fixation(state=state, session=session, seconds=0.5), "out", f"burst_{name}")
+```
+
 `notebooks/synthetic.py` walks through every stage and compares a synthetic burst with a real one. The
 specification, with the source of every number, is
 [docs/synthetic_conjunctiva_anatomy.md](../docs/synthetic_conjunctiva_anatomy.md); the validation is
@@ -61,6 +76,9 @@ specification, with the source of every number, is
 | `eye.py` | the whole anterior eye grown from its arterial sources and venous sinks as one network with levels of detail - the coarse vessels of the globe, the conjunctival trees of every tile, one capillary plexus over the whole conjunctiva - solved once, and camera views at any pose and magnification that draw it with its own flows (`Eye`, `Pose`, `simulate_view`, `overview`, `perfusion`) |
 | `eyeview.py` | an interactive page of a whole eye as the camera sees it: Beer-Lambert absorption of every vessel, its calibre along its length, its red cells moving at its pulsing speed, at any magnification |
 | `gaze.py` | a patient from a seed; the eye in the head (Listing's law), fixational drift, microsaccades, saccades, head motion, lids that follow the gaze, blinks; the slit lamp that records bursts at a commanded gaze, with their truth |
+| `lamp.py` | the slit lamp as a true camera: the JSON state (gaze, head, microscope, joystick, focus, magnification, light arm), its pose, autofocus, the globe's nearest point anywhere in or outside the field, `solve` and a quick `preview`; `FieldView`, through which the renderer draws every pixel at its true distance |
+| `twin/` | the V4.1 generator: vsnet anatomy with Murray's law, sparse thin-vessel cells and merging lumens, the measured acquisition, the torch frame renderer and the recorder's raw format (`engine.Patient`, `family.draw`) |
+| `oneeye/` | a V4.1 patient on its whole eye with the eye's pressures (`OneEye`), recorded through the lamp's camera (`record`), the fitted vessel light law (`light`), the exact 3D truth and V4.1's truth layout for the tracker (`truth3d`), and a patient's plan of fields (`fixations`) |
 | `mapping.py` | a proof of concept of mapping a patient's vasculature from live bursts only: fixation planning, burst stabilisation, placement on the globe by the commanded gaze refined by registration, accumulation into a surface map, and its evaluation against the truth |
 
 ## The ground truth
@@ -92,4 +110,7 @@ the volume the distending vessels store), the damping of the pulse downstream, t
 follow the haematocrit, that the network is layered in 3D, that the anatomy check passes for the default and random
 scenes, determinism, the export, and for the whole eye: that the same seed gives the same eye, that the capillaries
 form one continuous plexus, that every vessel carries its flow in every view at every magnification, the gaze
-geometry, the lids, and that the mapper places bursts near their true places.
+geometry, the lids, and that the mapper places bursts near their true places. `test_lamp.py` checks the camera
+against closed forms (oblique views, the nearest point beyond the field, the state's round trip);
+`test_oneeye.py` checks the light law against the Monte Carlo reference and records a small one-eye patient end to
+end on the processor (skipped without torch).

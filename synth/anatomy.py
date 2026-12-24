@@ -171,6 +171,23 @@ class Optics:
 
 
 @dataclass
+class Instrument:
+    """The slit lamp as a camera (synth.lamp, docs §13.1)."""
+    um_per_px_at_1x: float = 52.16                   # µm per pixel x magnification: the ruler's 3.26 µm/px at 16x (docs §1.3)
+    working_distance_mm: float = 100.0               # camera reference point to the focal plane: a slit-lamp objective's (assumed)
+
+
+@dataclass
+class OneEyeOptics:
+    """Depth of field and tissue scatter of the one-eye renderer, which draws every pixel at its true distance from
+    the focal plane (synth.oneeye, docs §13.3). sigma^2 = psf^2 + (slope D)^2 + (scatter (path / 500 µm)^power)^2,
+    D the axial distance from the focal plane and path the slant path through the tissue above."""
+    defocus_um_per_um: float = 0.045                 # fitted: the lowest slope the recordings' sharpness across the field accepts (docs §13.3)
+    scatter_um_at_500: float = 431.4                 # fitted: keeps the earlier renderer's blur below focus at the field centre (docs §13.3)
+    scatter_power: float = 4.82
+
+
+@dataclass
 class Scene:
     anatomy: Anatomy = field(default_factory=Anatomy)
     physiology: Physiology = field(default_factory=Physiology)

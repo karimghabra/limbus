@@ -224,6 +224,7 @@ renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 const scene = new THREE.Scene(); scene.background = new THREE.Color('#0e1114');
 const camera = new THREE.PerspectiveCamera(30, 1, 0.001, 400);
 camera.position.set(0, 0, 60);
+if (D.lamp) camera.up.set(...D.lamp.up);           // the slit lamp's image up (OrbitControls keeps the up it starts with)
 const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true; controls.zoomToCursor = true; controls.minDistance = 0.05; controls.maxDistance = 160;
 
@@ -340,6 +341,20 @@ const presets = [
   ['nasal, 3.26 µm/px', () => goTo(surfacePoint(3.0, 270), 3.26)],
   ['near the limbus, 3.26 µm/px', () => goTo(surfacePoint(0.8, 100), 3.26)],
 ];
+if (D.lamp) {
+  // the slit lamp state's camera: its view as a preset, the field's outline on the globe, the globe's nearest point
+  const L = D.lamp, tgt = new THREE.Vector3(...L.target), ax = new THREE.Vector3(...L.axis);
+  const lampView = (dur = 1600) => { fly = { t0: performance.now(), dur, p0: camera.position.clone(), q0: controls.target.clone(), q1: tgt.clone(), p1: tgt.clone().sub(ax.clone().multiplyScalar(distanceFor(L.um_per_px))) }; };
+  presets.unshift(["the slit lamp's view", () => lampView()]);
+  if (L.outline.length > 2) {
+    const line = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(L.outline.map(p => new THREE.Vector3(...p).multiplyScalar(1.0005))),
+                                    new THREE.LineBasicMaterial({ color: 0xffd34d }));
+    line.renderOrder = 5; scene.add(line);
+  }
+  const dot = new THREE.Mesh(new THREE.SphereGeometry(0.06, 16, 12), new THREE.MeshBasicMaterial({ color: 0xffd34d }));
+  dot.position.set(...L.nearest); dot.renderOrder = 5; scene.add(dot);
+  window.__lampView = lampView;
+}
 const gotoEl = document.getElementById('goto');
 for (const [name, fn] of presets) { const b = document.createElement('button'); b.textContent = name; b.onclick = fn; gotoEl.appendChild(b); }
 
@@ -402,7 +417,8 @@ camera.position.set(0, 0, distanceFor(34));
 // a link can open on a view: #s_mm,clock_deg,um_per_px[,t_s][,colour][,nolids]
 { const h = location.hash.replace('#', '').split(',');
   if (h.length >= 3 && !isNaN(+h[0])) { resize(); window.__setViewNow = [+h[0], +h[1], +h[2]]; if (isFinite(parseFloat(h[3]))) t = parseFloat(h[3]);
-    if (h.includes('colour')) uniforms.uColour.value = 1; if (h.includes('nolids')) lidGroup.visible = false; } }
+    if (h.includes('colour')) uniforms.uColour.value = 1; if (h.includes('nolids')) lidGroup.visible = false; }
+  else if (window.__lampView) { resize(); window.__lampView(1); } }
 requestAnimationFrame(loop);
 window.__ready = true;
 window.__goto = (name) => { const p = presets.find(p => p[0] === name); if (p) { p[1](); } };
