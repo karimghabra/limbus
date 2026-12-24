@@ -37,6 +37,13 @@ CAMERA_DEFAULT = dict(
 )
 
 
+def _blink_closing(phase):
+    """How far the lids are closed (0..1) at a phase 0..1 of a blink: fast closing, a short closed spell, slower
+    reopening (synth.gaze.Patient._blinks)."""
+    ph = np.asarray(phase, float)
+    return np.where(ph < 0.4, np.minimum(ph / 0.25, 1.0), np.maximum(0.0, 1.0 - (ph - 0.4) / 0.6))
+
+
 def reach_px(path, W, H):
     """Largest distance (px) the pose carries the tissue at the frame's corners."""
     return float(np.hypot(path["dx"], path["dy"]).max() + np.abs(path["rotation"]).max() * math.hypot(W, H) / 2)

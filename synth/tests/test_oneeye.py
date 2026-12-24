@@ -54,6 +54,23 @@ def test_light_parameters_carry_their_provenance_and_calibration():
     assert LM.Light().vessels == "mc" and LM.Light().in_pass
 
 
+# ----------------------------------------------------------------------------------- the V4.1 camera path (numpy only)
+
+def test_camera_path_blink_closes_and_reopens_the_lids():
+    """A blink at 0.3 s of a 1 s path at 200 fps: the lids stay open before it, close fast (shut from a quarter of
+    its 0.3 s), stay shut, reopen more slowly and are open again once it is over (synth.gaze's blink)."""
+    from synth.twin import acq
+    path = acq.camera_path(200, 200.0, np.random.default_rng(5), first_blink_s=0.3, blink_rate_per_min=0.0)
+    b, t = path["blink"], np.arange(200) / 200.0
+    assert list(path["blink_starts"]) == [60]
+    assert (b[t < 0.3 - 1e-9] == 0).all() and (b[t > 0.6 + 1e-9] == 0).all()
+    shut = (t > 0.3 + 0.075 + 1e-9) & (t < 0.3 + 0.12 - 1e-9)
+    assert shut.sum() >= 8 and np.allclose(b[shut], 1.0)
+    closing, reopening = (t >= 0.3) & (t <= 0.375), (t >= 0.42) & (t <= 0.6)
+    assert (np.diff(b[closing]) > 0).all() and (np.diff(b[reopening]) < 0).all()
+    assert np.diff(b[closing]).mean() > -np.diff(b[reopening]).mean()
+
+
 # ----------------------------------------------------------------------------------- the patch's cut (numpy only)
 
 def _crossing_network():
